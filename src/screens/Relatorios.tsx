@@ -60,7 +60,7 @@ export default function Relatorios() {
 
   const [exportingPdf, setExportingPdf] = useState(false);
 
-  const loadReport = useCallback(async () => {
+  const loadReport = useCallback(async (isActive: () => boolean) => {
     try {
       setLoading(true);
 
@@ -76,24 +76,26 @@ export default function Relatorios() {
         return;
       }
 
+      const period = periodService.getMonthPeriodFromDate(selectedPeriod.startDate);
       const [transactions, categories] =
         await Promise.all([
           transactionService.listByPeriod(
             user.uid,
-            selectedPeriod.periodMonth
+            period.periodMonth
           ),
-          categoryService.listAll(user.uid)
+          categoryService.listForPeriod(user.uid, period.periodMonth)
         ]);
 
       const generatedReport =
         reportAnalysisService.generateMonthlyReport(
           transactions,
           categories,
-          selectedPeriod
+          periodService.getMonthPeriodFromDate(period.startDate)
         );
 
-      setReport(generatedReport);
+      if (isActive()) setReport(generatedReport);
     } catch (error) {
+      if (!isActive()) return;
       console.error('Erro ao carregar relatório:', error);
 
       Alert.alert(
@@ -101,13 +103,15 @@ export default function Relatorios() {
         'Não foi possível carregar o relatório financeiro.'
       );
     } finally {
-      setLoading(false);
+      if (isActive()) setLoading(false);
     }
   }, [selectedPeriod]);
 
   useFocusEffect(
     useCallback(() => {
-      loadReport();
+      let active = true;
+      loadReport(() => active);
+      return () => { active = false; };
     }, [loadReport])
   );
 
@@ -129,7 +133,7 @@ export default function Relatorios() {
     );
   };
   const handleExportPdf = async () => {
-  if (!report) {
+  if (!report || loading || report.period.periodMonth !== selectedPeriod.periodMonth) {
     Alert.alert(
       'Relatório indisponível',
       'Aguarde o carregamento dos dados antes de emitir o PDF.'
@@ -296,7 +300,7 @@ export default function Relatorios() {
             Gerando relatório...
           </Text>
         </View>
-      ) : report ? (
+      ) : report?.period.periodMonth === selectedPeriod.periodMonth ? (
         <ScrollView
           showsVerticalScrollIndicator={false}
           contentContainerStyle={styles.scrollContent}
@@ -406,17 +410,22 @@ const ReportOverview = ({
 
         <MetricCard
           label="Planejado"
-          value={formatCurrency(report.totalPlannedLimit)}
+          value={report.budgetHistoryUnavailable
+            ? 'Indisponível'
+            : report.totalPlannedLimit > 0 ? formatCurrency(report.totalPlannedLimit) : 'Sem limite'}
           icon="target"
           variant="neutral"
         />
 
         <MetricCard
           label="Restante"
-          value={formatCurrency(report.totalRemainingLimit)}
+          value={!report.budgetHistoryUnavailable && report.totalPlannedLimit > 0
+            ? formatCurrency(report.totalRemainingLimit) : '—'}
           icon="wallet-outline"
           variant={
-            report.totalRemainingLimit >= 0
+            report.budgetHistoryUnavailable || report.totalPlannedLimit <= 0
+              ? 'neutral'
+              : report.totalRemainingLimit >= 0
               ? 'income'
               : 'outcome'
           }
@@ -642,7 +651,7 @@ const TopCategoriesSection = ({
       ) : (
         topCategories.map((category, index) => (
           <CategoryReportRow
-            key={category.name}
+            key={category.key}
             category={category}
             position={index + 1}
           />
@@ -717,6 +726,11 @@ const CategoryReportRow = ({
             {category.transactionsCount} lançamento(s)
           </Text>
         </View>
+        <Text style={styles.categoryRowSmallText}>
+          {category.limit === null ? 'Limite sem histórico' : category.limit > 0
+            ? `${formatPercentage(category.percentageOfLimit)} de ${formatCurrency(category.limit)}`
+            : 'Sem limite definido'}
+        </Text>
       </View>
     </View>
   );

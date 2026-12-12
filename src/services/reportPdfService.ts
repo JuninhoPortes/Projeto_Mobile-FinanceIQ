@@ -125,9 +125,7 @@ const getStatusClass = (
 const getRemainingLabel = (
   category: ReportCategoryItem
 ) => {
-  if (category.limit <= 0) {
-    return 'Sem limite definido';
-  }
+  if (category.remaining === null) return '—';
 
   if (category.remaining >= 0) {
     return `${formatCurrency(category.remaining)} restantes`;
@@ -139,9 +137,7 @@ const getRemainingLabel = (
 const getLimitUsage = (
   category: ReportCategoryItem
 ) => {
-  if (category.limit <= 0) {
-    return 'Sem limite';
-  }
+  if (category.limit === null || category.limit <= 0) return '—';
 
   return formatPercentage(category.percentageOfLimit);
 };
@@ -192,7 +188,9 @@ const renderCategoryRows = (
 
           <td>
             ${
-              category.limit > 0
+              category.limit === null
+                ? 'Limite sem histórico'
+                : category.limit > 0
                 ? formatCurrency(category.limit)
                 : 'Sem limite'
             }
@@ -215,7 +213,7 @@ const renderCategoryRows = (
 
           <td>
             <span class="status-pill ${getStatusClass(category.status)}">
-              ${getStatusLabel(category.status)}
+              ${category.limit === null ? 'Indisponível' : getStatusLabel(category.status)}
             </span>
           </td>
         </tr>
@@ -843,10 +841,13 @@ const buildReportHtml = (
 
                 <div class="summary-card">
                   <span>Planejado nas categorias</span>
-                  <strong>${formatCurrency(report.totalPlannedLimit)}</strong>
+                  <strong>${report.budgetHistoryUnavailable ? 'Indisponível' :
+                    report.totalPlannedLimit > 0 ? formatCurrency(report.totalPlannedLimit) : 'Sem limite'}</strong>
                   <small>
                     ${
-                      report.totalRemainingLimit >= 0
+                      report.budgetHistoryUnavailable || report.totalPlannedLimit <= 0
+                        ? '—'
+                        : report.totalRemainingLimit >= 0
                         ? `${formatCurrency(report.totalRemainingLimit)} restantes`
                         : `${formatCurrency(Math.abs(report.totalRemainingLimit))} acima`
                     }

@@ -4,14 +4,17 @@ import type { MonthPeriod } from './periodService';
 
 import {
   CategoryStatus,
-  financialRules
+  createCategoryResolver,
+  financialRules,
+  getCategoryMonthlyLimit
 } from '../constants/financialRules';
 
 export interface ReportCategoryItem {
+  key: string;
   name: string;
   amount: number;
-  limit: number;
-  remaining: number;
+  limit: number | null;
+  remaining: number | null;
   percentageOfExpenses: number;
   percentageOfLimit: number;
   status: CategoryStatus;
@@ -27,6 +30,7 @@ export interface ReportSummary {
   balance: number;
   totalPlannedLimit: number;
   totalRemainingLimit: number;
+  budgetHistoryUnavailable: boolean;
   incomeTransactionsCount: number;
   outcomeTransactionsCount: number;
   totalTransactionsCount: number;
@@ -38,14 +42,6 @@ export interface ReportSummary {
   insightMessage: string;
   balanceStatus: 'positivo' | 'negativo' | 'neutro';
 }
-
-const normalizeText = (value: string) => {
-  return value
-    .trim()
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-};
 
 const formatCurrency = (value: number) => {
   return value.toLocaleString('pt-BR', {
@@ -79,47 +75,30 @@ const getCategoryStatus = (
   return 'controlado';
 };
 
-const findCategoryByName = (
-  categories: Category[],
-  categoryName: string
-) => {
-  const normalizedCategoryName =
-    normalizeText(categoryName || '');
-
-  return categories.find((category) => {
-    return (
-      category.type === 'outcome' &&
-      normalizeText(category.name) === normalizedCategoryName
-    );
-  });
-};
-
 const groupOutcomeTransactionsByCategory = (
   transactions: Transaction[],
-  categories: Category[]
+  categories: Category[],
+  limits: Map<Category, number | null>,
+  isCurrentMonth: boolean
 ): ReportCategoryItem[] => {
   const groupedCategories = new Map<string, ReportCategoryItem>();
+  const resolveCategory = createCategoryResolver(categories);
 
-  const outcomeTransactions = transactions.filter(
-    transaction => transaction.type === 'outcome'
-  );
-
-  outcomeTransactions.forEach((transaction) => {
+  transactions.forEach(transaction => {
     const categoryName =
       transaction.category || 'Outros';
 
-    const category =
-      findCategoryByName(categories, categoryName);
-
-    const current =
-      groupedCategories.get(categoryName);
+    const category = resolveCategory(transaction);
+    const categoryId = transaction.category_id ?? category?.id;
+    const key = categoryId ? 'id:' + categoryId : 'name:' + categoryName;
+    const current = groupedCategories.get(key);
 
     const amount =
       Math.abs(Number(transaction.amount) || 0);
 
     if (current) {
       groupedCategories.set(
-        categoryName,
+        key,
         {
           ...current,
           amount: current.amount + amount,
@@ -131,31 +110,28 @@ const groupOutcomeTransactionsByCategory = (
     }
 
     groupedCategories.set(
-      categoryName,
+      key,
       {
+        key,
         name: categoryName,
         amount,
-        limit: Number(category?.monthly_limit) || 0,
-        remaining: 0,
+        limit: category ? limits.get(category) ?? null : isCurrentMonth ? 0 : null,
+        remaining: null,
         percentageOfExpenses: 0,
         percentageOfLimit: 0,
         status: 'sem_limite',
         transactionsCount: 1,
-        color: category?.color || '#1B365D',
-        icon: category?.icon || 'tag'
+        color: transaction.category_snapshot?.color || category?.color || '#1B365D',
+        icon: transaction.category_snapshot?.icon || category?.icon || 'tag'
       }
     );
   });
 
   return Array.from(groupedCategories.values())
     .map((category) => {
-      const percentageOfLimit =
-        category.limit > 0
-          ? Math.min((category.amount / category.limit) * 100, 100)
-          : 0;
-
-      const remaining =
-        category.limit - category.amount;
+      const limit = category.limit ?? 0;
+      const percentageOfLimit = limit > 0 ? (category.amount / limit) * 100 : 0;
+      const remaining = limit > 0 ? limit - category.amount : null;
 
       return {
         ...category,
@@ -163,7 +139,7 @@ const groupOutcomeTransactionsByCategory = (
         percentageOfLimit,
         status: getCategoryStatus(
           category.amount,
-          category.limit
+          limit
         )
       };
     })
@@ -190,6 +166,7 @@ const completeCategoryPercentages = (
 const generateReportInsight = (
   summary: {
     period: MonthPeriod;
+    budgetHistoryUnavailable: boolean;
     totalIncome: number;
     totalOutcome: number;
     balance: number;
@@ -199,6 +176,13 @@ const generateReportInsight = (
     exceededCategoriesCount: number;
   }
 ) => {
+  if (summary.budgetHistoryUnavailable) {
+    return {
+      title: 'Histórico de limites incompleto',
+      message: 'Parte dos limites desta competência não está registrada. Os indicadores do orçamento total estão indisponíveis.'
+    };
+  }
+
   const periodText = summary.period.isCurrentMonth
     ? 'até agora neste mês'
     : `em ${summary.period.label}`;
@@ -272,11 +256,15 @@ export const reportAnalysisService = {
     categories: Category[],
     period: MonthPeriod
   ): ReportSummary => {
-    const incomeTransactions = transactions.filter(
+    const periodTransactions = transactions.filter(transaction =>
+      !transaction.period_month || transaction.period_month === period.periodMonth
+    );
+
+    const incomeTransactions = periodTransactions.filter(
       transaction => transaction.type === 'income'
     );
 
-    const outcomeTransactions = transactions.filter(
+    const outcomeTransactions = periodTransactions.filter(
       transaction => transaction.type === 'outcome'
     );
 
@@ -295,11 +283,17 @@ export const reportAnalysisService = {
     const balance =
       totalIncome - totalOutcome;
 
-    const groupedCategories =
-      groupOutcomeTransactionsByCategory(
-        transactions,
-        categories
-      );
+    const limits = new Map(categories.filter(category => category.type === 'outcome')
+      .map(category => [category, getCategoryMonthlyLimit(category, period.periodMonth, period.isCurrentMonth)] as const));
+
+    const groupedCategories = groupOutcomeTransactionsByCategory(
+      outcomeTransactions, categories, limits, period.isCurrentMonth
+    );
+    const monthlyLimits = Array.from(limits.values());
+    const budgetHistoryUnavailable = !period.isCurrentMonth && (
+      monthlyLimits.some(limit => limit === null) ||
+      groupedCategories.some(category => category.amount > 0 && category.limit === null)
+    );
 
     const topCategories =
       completeCategoryPercentages(
@@ -307,13 +301,7 @@ export const reportAnalysisService = {
         totalOutcome
       );
 
-    const totalPlannedLimit = categories
-      .filter(category => category.type === 'outcome')
-      .reduce(
-        (total, category) =>
-          total + (Number(category.monthly_limit) || 0),
-        0
-      );
+    const totalPlannedLimit = monthlyLimits.reduce<number>((total, limit) => total + (limit ?? 0), 0);
 
     const totalRemainingLimit =
       totalPlannedLimit - totalOutcome;
@@ -349,6 +337,7 @@ export const reportAnalysisService = {
     const insight =
       generateReportInsight({
         period,
+        budgetHistoryUnavailable,
         totalIncome,
         totalOutcome,
         balance,
@@ -365,9 +354,10 @@ export const reportAnalysisService = {
       balance,
       totalPlannedLimit,
       totalRemainingLimit,
+      budgetHistoryUnavailable,
       incomeTransactionsCount: incomeTransactions.length,
       outcomeTransactionsCount: outcomeTransactions.length,
-      totalTransactionsCount: transactions.length,
+      totalTransactionsCount: periodTransactions.length,
       biggestExpenseCategory,
       topCategories,
       incomePercentage,

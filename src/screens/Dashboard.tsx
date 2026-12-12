@@ -120,6 +120,18 @@ const getPanoramaVisualStatus = (
     };
   }
 
+  if (report.totalPlannedLimit <= 0) {
+    return {
+      status: 'sem_dados',
+      title: 'Sem orçamento para o mês',
+      badge: 'Sem limite definido',
+      message: 'Defina limites nas categorias de despesa para acompanhar o orçamento mensal.',
+      color: '#1B365D',
+      backgroundColor: '#EAF0F6',
+      icon: 'target'
+    };
+  }
+
   if (
     hasExceededCategory ||
     report.totalRemainingLimit < 0
@@ -223,8 +235,8 @@ export default function Dashboard() {
         categoryData,
         goalData
       ] = await Promise.all([
-        transactionService.listAll(user.uid),
-        categoryService.listAll(user.uid),
+        transactionService.listAll(user.uid, currentPeriod.periodMonth),
+        categoryService.listForPeriod(user.uid, currentPeriod.periodMonth),
         goalService.listAll(user.uid)
       ]);
 
@@ -698,6 +710,8 @@ const MonthPanoramaCard = ({
 
   const status =
     getPanoramaVisualStatus(report);
+  const hasBudget = report.totalPlannedLimit > 0;
+  const isOverBudget = hasBudget && report.totalRemainingLimit < 0;
 
   const spentPercentage =
     report.totalPlannedLimit > 0
@@ -840,18 +854,10 @@ const MonthPanoramaCard = ({
         />
 
         <PanoramaMetric
-          label={report.totalRemainingLimit >= 0
-            ? 'Restante'
-            : 'Acima'}
-          value={formatCurrency(
-            Math.abs(report.totalRemainingLimit)
-          )}
-          icon={report.totalRemainingLimit >= 0
-            ? 'wallet-outline'
-            : 'alert-outline'}
-          color={report.totalRemainingLimit >= 0
-            ? '#27AE60'
-            : '#E74C3C'}
+          label={isOverBudget ? 'Acima' : 'Restante'}
+          value={hasBudget ? formatCurrency(Math.abs(report.totalRemainingLimit)) : '—'}
+          icon={isOverBudget ? 'alert-outline' : 'wallet-outline'}
+          color={hasBudget ? (isOverBudget ? '#E74C3C' : '#27AE60') : '#7F8C8D'}
         />
 
       </View>
