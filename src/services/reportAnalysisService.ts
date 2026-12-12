@@ -50,6 +50,61 @@ const formatCurrency = (value: number) => {
   });
 };
 
+const monthlyBudgetMessages = {
+  sem_despesas: 'Ainda não há despesas registradas no período.',
+  sem_orcamento: 'O período está sem orçamento definido. Configure limites nas categorias de despesa para acompanhar o orçamento mensal.',
+  dentro_do_planejado: 'Menos da metade do orçamento mensal foi utilizada.',
+  em_acompanhamento: 'Você já utilizou pelo menos metade do orçamento mensal.',
+  proximo_do_limite: 'O orçamento mensal está próximo de atingir o limite planejado.',
+  excedido: 'As despesas ultrapassaram o orçamento mensal planejado.'
+};
+
+export type MonthlyBudgetStatus = keyof typeof monthlyBudgetMessages;
+
+const toBudgetCents = (amount: number) => {
+  const cents = amount * 100;
+  const wholeCents = Math.round(cents);
+
+  // Corrige o ruído de ponto flutuante das somas em reais sem descartar frações de centavo.
+  return Math.abs(cents - wholeCents) <= Math.abs(cents) * Number.EPSILON * 4
+    ? wholeCents
+    : cents;
+};
+
+export const getMonthlyBudgetUsage = (
+  totalOutcome: number,
+  totalPlannedLimit: number
+) => {
+  const percentage =
+    totalPlannedLimit > 0
+      ? (toBudgetCents(totalOutcome) / toBudgetCents(totalPlannedLimit)) * 100
+      : null;
+
+  let status: MonthlyBudgetStatus;
+
+  if (totalOutcome === 0) {
+    status = 'sem_despesas';
+  } else if (percentage === null) {
+    status = 'sem_orcamento';
+  } else if (percentage < 50) {
+    status = 'dentro_do_planejado';
+  } else if (percentage < 75) {
+    status = 'em_acompanhamento';
+  } else if (percentage <= 100) {
+    status = 'proximo_do_limite';
+  } else {
+    status = 'excedido';
+  }
+
+  return {
+    status,
+    percentage,
+    message: percentage === 100
+      ? 'As despesas atingiram o limite do orçamento mensal.'
+      : monthlyBudgetMessages[status]
+  };
+};
+
 const getCategoryStatus = (
   spent: number,
   limit: number
@@ -199,29 +254,30 @@ const generateReportInsight = (
     };
   }
 
-  if (
-    summary.balance > 0 &&
-    summary.totalPlannedLimit > 0 &&
-    summary.totalRemainingLimit > 0
-  ) {
+  const budget = getMonthlyBudgetUsage(
+    summary.totalOutcome,
+    summary.totalPlannedLimit
+  );
+  const remainingMessage =
+    budget.percentage !== null &&
+    budget.percentage > 0 &&
+    budget.percentage < 100
+      ? ` Restam ${formatCurrency(summary.totalRemainingLimit)} no orçamento do mês.`
+      : '';
+  const categoryMessage =
+    summary.exceededCategoriesCount === 1
+      ? ' Uma categoria ultrapassou o próprio limite mensal.'
+      : summary.exceededCategoriesCount > 1
+        ? ` ${summary.exceededCategoriesCount} categorias ultrapassaram seus limites mensais individuais.`
+        : '';
+  const budgetFeedback = budget.message + remainingMessage + categoryMessage;
+
+  if (summary.balance > 0) {
     return {
       title: 'Resultado positivo no período',
       message:
         `Seu saldo ficou positivo ${periodText}, com uma sobra de ${formatCurrency(summary.balance)} entre entradas e saídas. ` +
-        `Além disso, suas despesas ficaram ${formatCurrency(summary.totalRemainingLimit)} abaixo do total planejado para as categorias. ` +
-        `Esse é um ótimo sinal de controle: pequenas sobras, quando aparecem com frequência, podem fortalecer sua reserva financeira e abrir espaço para novos objetivos.`
-    };
-  }
-
-  if (
-    summary.balance > 0 &&
-    summary.exceededCategoriesCount > 0
-  ) {
-    return {
-      title: 'Saldo positivo, mas com pontos de atenção',
-      message:
-        `Seu saldo ficou positivo ${periodText}, o que é uma boa notícia. ` +
-        `Mesmo assim, algumas categorias passaram do limite definido. Isso não significa necessariamente um problema, mas mostra onde vale observar melhor nos próximos períodos para manter o equilíbrio.`
+        budgetFeedback
     };
   }
 
@@ -230,7 +286,7 @@ const generateReportInsight = (
       title: 'Atenção ao equilíbrio do período',
       message:
         `As saídas ficaram acima das entradas ${periodText}, gerando um saldo negativo de ${formatCurrency(Math.abs(summary.balance))}. ` +
-        `Isso pode acontecer por imprevistos ou gastos necessários, mas acompanhar as categorias com maior peso pode ajudar você a recuperar o equilíbrio aos poucos.`
+        budgetFeedback
     };
   }
 
@@ -239,14 +295,13 @@ const generateReportInsight = (
       title: 'Categoria de maior impacto',
       message:
         `A categoria que mais pesou ${periodText} foi ${summary.biggestExpenseCategory.name}, com ${formatCurrency(summary.biggestExpenseCategory.amount)} registrados. ` +
-        `Observar as categorias com maior participação ajuda a entender melhor para onde o dinheiro está indo e facilita decisões mais conscientes.`
+        budgetFeedback
     };
   }
 
   return {
     title: 'Período equilibrado',
-    message:
-      `O período analisado ficou equilibrado. Continue registrando suas movimentações para que o FinanceIQ consiga mostrar padrões, excessos e oportunidades de economia com mais clareza.`
+    message: budgetFeedback
   };
 };
 

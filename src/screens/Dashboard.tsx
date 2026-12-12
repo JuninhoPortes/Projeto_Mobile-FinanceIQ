@@ -41,6 +41,8 @@ import {
 import { periodService } from '../services/periodService';
 
 import {
+  getMonthlyBudgetUsage,
+  MonthlyBudgetStatus,
   ReportSummary,
   ReportCategoryItem,
   reportAnalysisService
@@ -65,131 +67,57 @@ const formatPercentage = (value: number) => {
   return `${value.toFixed(0).replace('.', ',')}%`;
 };
 
-type PanoramaStatus =
-  | 'controlado'
-  | 'atencao'
-  | 'excedido'
-  | 'sem_dados';
-
 interface PanoramaVisualStatus {
-  status: PanoramaStatus;
   title: string;
   badge: string;
-  message: string;
   color: string;
   backgroundColor: string;
   icon: keyof typeof MaterialCommunityIcons.glyphMap;
 }
 
-const getPanoramaVisualStatus = (
-  report: ReportSummary
-): PanoramaVisualStatus => {
-  const spentPercentage =
-    report.totalPlannedLimit > 0
-      ? (report.totalOutcome / report.totalPlannedLimit) * 100
-      : 0;
-
-  const hasOutcome =
-    report.totalOutcome > 0;
-
-  const hasExceededCategory =
-    report.topCategories.some(
-      category => category.status === 'excedido'
-    );
-
-  const hasNearLimitCategory =
-    report.topCategories.some(
-      category => category.status === 'proximo_limite'
-    );
-
-  const hasAttentionCategory =
-    report.topCategories.some(
-      category => category.status === 'atencao'
-    );
-
-  if (!hasOutcome) {
-    return {
-      status: 'sem_dados',
-      title: 'Mês pronto para começar',
-      badge: 'Sem despesas',
-      message:
-        'Quando você registrar seus gastos, o FinanceIQ vai mostrar o avanço do mês e destacar as categorias mais importantes.',
-      color: '#1B365D',
-      backgroundColor: '#EAF0F6',
-      icon: 'calendar-star'
-    };
-  }
-
-  if (report.totalPlannedLimit <= 0) {
-    return {
-      status: 'sem_dados',
-      title: 'Sem orçamento para o mês',
-      badge: 'Sem limite definido',
-      message: 'Defina limites nas categorias de despesa para acompanhar o orçamento mensal.',
-      color: '#1B365D',
-      backgroundColor: '#EAF0F6',
-      icon: 'target'
-    };
-  }
-
-  if (
-    hasExceededCategory ||
-    report.totalRemainingLimit < 0
-  ) {
-    return {
-      status: 'excedido',
-      title: 'Atenção aos limites',
-      badge: 'Acima do planejado',
-      message:
-        'Algumas categorias passaram do limite definido. Vale observar os maiores gastos para recuperar o equilíbrio aos poucos.',
-      color: '#C0392B',
-      backgroundColor: '#FDEDEC',
-      icon: 'alert-circle-outline'
-    };
-  }
-
-  if (
-    spentPercentage >= 85 ||
-    hasNearLimitCategory
-  ) {
-    return {
-      status: 'atencao',
-      title: 'Perto do limite',
-      badge: 'Acompanhe de perto',
-      message:
-        'Seu mês ainda está organizado, mas algumas categorias estão se aproximando do limite planejado.',
-      color: '#B76300',
-      backgroundColor: '#FEF0D9',
-      icon: 'speedometer'
-    };
-  }
-
-  if (
-    spentPercentage >= 60 ||
-    hasAttentionCategory
-  ) {
-    return {
-      status: 'atencao',
-      title: 'Mês em atenção',
-      badge: 'Uso moderado',
-      message:
-        'Você já utilizou uma parte relevante do planejado. Acompanhar os próximos lançamentos ajuda a manter o controle.',
-      color: '#9A6B00',
-      backgroundColor: '#FFF7D6',
-      icon: 'lightbulb-on-outline'
-    };
-  }
-
-  return {
-    status: 'controlado',
-    title: 'Dentro do planejado',
-    badge: 'Tudo certo até agora',
-    message:
-      'Seu mês está dentro dos limites definidos. Continue acompanhando as categorias com maior movimento para manter esse equilíbrio.',
+const panoramaVisualStatus: Record<MonthlyBudgetStatus, PanoramaVisualStatus> = {
+  sem_despesas: {
+    title: 'Mês pronto para começar',
+    badge: 'Sem despesas',
+    color: '#1B365D',
+    backgroundColor: '#EAF0F6',
+    icon: 'calendar-star'
+  },
+  sem_orcamento: {
+    title: 'Planeje seus gastos',
+    badge: 'Sem orçamento definido',
+    color: '#1B365D',
+    backgroundColor: '#EAF0F6',
+    icon: 'target'
+  },
+  dentro_do_planejado: {
+    title: 'Orçamento sob controle',
+    badge: 'Dentro do planejado',
     color: '#1E8449',
     backgroundColor: '#EAF7EE',
     icon: 'check-circle-outline'
-  };
+  },
+  em_acompanhamento: {
+    title: 'Acompanhe os próximos gastos',
+    badge: 'Em acompanhamento',
+    color: '#9A6B00',
+    backgroundColor: '#FFF7D6',
+    icon: 'lightbulb-on-outline'
+  },
+  proximo_do_limite: {
+    title: 'Atenção ao orçamento mensal',
+    badge: 'Próximo do limite',
+    color: '#B76300',
+    backgroundColor: '#FEF0D9',
+    icon: 'speedometer'
+  },
+  excedido: {
+    title: 'Gastos acima do planejado',
+    badge: 'Orçamento excedido',
+    color: '#C0392B',
+    backgroundColor: '#FDEDEC',
+    icon: 'alert-circle-outline'
+  }
 };
 
 export default function Dashboard() {
@@ -702,27 +630,20 @@ export default function Dashboard() {
 // =========================
 // PANORAMA DO MÊS
 // =========================
-const MonthPanoramaCard = ({
+export const MonthPanoramaCard = ({
   report
 }: {
   report: ReportSummary;
 }) => {
 
-  const status =
-    getPanoramaVisualStatus(report);
-  const hasBudget = report.totalPlannedLimit > 0;
-  const isOverBudget = hasBudget && report.totalRemainingLimit < 0;
-
-  const spentPercentage =
-    report.totalPlannedLimit > 0
-      ? (report.totalOutcome / report.totalPlannedLimit) * 100
-      : 0;
-
-  const progress =
-    Math.max(
-      0,
-      Math.min(spentPercentage, 100)
-    );
+  const budget = getMonthlyBudgetUsage(
+    report.totalOutcome,
+    report.totalPlannedLimit
+  );
+  const status = panoramaVisualStatus[budget.status];
+  const hasBudget = budget.percentage !== null;
+  const isOverBudget = budget.status === 'excedido';
+  const progress = Math.max(0, Math.min(budget.percentage ?? 0, 100));
 
   const biggestCategory =
     report.biggestExpenseCategory;
@@ -802,7 +723,7 @@ const MonthPanoramaCard = ({
       </Text>
 
       <Text style={styles.panoramaMessage}>
-        {status.message}
+        {budget.message}
       </Text>
 
       <View style={styles.panoramaProgressBox}>
@@ -814,8 +735,8 @@ const MonthPanoramaCard = ({
           </Text>
 
           <Text style={styles.panoramaProgressPercent}>
-            {report.totalPlannedLimit > 0
-              ? formatPercentage(spentPercentage)
+            {budget.percentage !== null
+              ? formatPercentage(budget.percentage)
               : 'Sem limite'}
           </Text>
 
@@ -855,9 +776,13 @@ const MonthPanoramaCard = ({
 
         <PanoramaMetric
           label={isOverBudget ? 'Acima' : 'Restante'}
-          value={hasBudget ? formatCurrency(Math.abs(report.totalRemainingLimit)) : '—'}
+          value={hasBudget
+            ? formatCurrency(Math.abs(report.totalRemainingLimit))
+            : '—'}
           icon={isOverBudget ? 'alert-outline' : 'wallet-outline'}
-          color={hasBudget ? (isOverBudget ? '#E74C3C' : '#27AE60') : '#7F8C8D'}
+          color={hasBudget
+            ? (isOverBudget ? '#E74C3C' : '#27AE60')
+            : '#7F8C8D'}
         />
 
       </View>
@@ -1341,6 +1266,7 @@ const styles = StyleSheet.create({
   },
 
   panoramaBadge: {
+    flexShrink: 1,
     borderRadius: 999,
     paddingHorizontal: 9,
     paddingVertical: 5,
