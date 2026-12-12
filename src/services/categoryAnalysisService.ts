@@ -252,7 +252,7 @@ export const categoryAnalysisService = {
         Math.abs(Number(transaction.amount) || 0)
       ));
 
-      const limit = getCategoryMonthlyLimit(category, periodMonth, true) ?? 0;
+      const limit = getCategoryMonthlyLimit(category, periodMonth) ?? 0;
 
       const { remaining, percentage, status } = getCategoryBudgetUsage(spent, limit);
       const rawPercentageUsed = percentage ?? 0;

@@ -54,6 +54,7 @@ const formatCurrency = (value: number) => {
 };
 
 const monthlyBudgetMessages = {
+  historico_incompleto: 'Parte dos limites desta competência não está registrada. Os indicadores do orçamento total estão indisponíveis.',
   sem_despesas: 'Ainda não há despesas registradas no período.',
   sem_orcamento: 'O período está sem orçamento definido. Configure limites nas categorias de despesa para acompanhar o orçamento mensal.',
   dentro_do_planejado: 'Menos da metade do orçamento mensal foi utilizada.',
@@ -66,8 +67,13 @@ export type MonthlyBudgetStatus = keyof typeof monthlyBudgetMessages;
 
 export const getMonthlyBudgetUsage = (
   totalOutcome: number,
-  totalPlannedLimit: number
+  totalPlannedLimit: number,
+  budgetHistoryUnavailable = false
 ) => {
+  if (budgetHistoryUnavailable) {
+    return { status: 'historico_incompleto' as const, percentage: null, message: monthlyBudgetMessages.historico_incompleto };
+  }
+
   const percentage = getBudgetUsagePercentage(totalOutcome, totalPlannedLimit);
 
   let status: MonthlyBudgetStatus;
@@ -98,8 +104,7 @@ export const getMonthlyBudgetUsage = (
 const groupOutcomeTransactionsByCategory = (
   transactions: Transaction[],
   categories: Category[],
-  limits: Map<Category, number | null>,
-  isCurrentMonth: boolean
+  limits: Map<Category, number | null>
 ): ReportCategoryItem[] => {
   const groupedCategories = new Map<string, ReportCategoryItem>();
   const resolveCategory = createCategoryResolver(categories);
@@ -135,7 +140,7 @@ const groupOutcomeTransactionsByCategory = (
         key,
         name: categoryName,
         amount,
-        limit: category ? limits.get(category) ?? null : isCurrentMonth ? 0 : null,
+        limit: category ? limits.get(category) ?? null : null,
         remaining: null,
         percentageOfExpenses: 0,
         percentageOfLimit: 0,
@@ -191,10 +196,16 @@ const generateReportInsight = (
     exceededCategoriesCount: number;
   }
 ) => {
-  if (summary.budgetHistoryUnavailable) {
+  const budget = getMonthlyBudgetUsage(
+    summary.totalOutcome,
+    summary.totalPlannedLimit,
+    summary.budgetHistoryUnavailable
+  );
+
+  if (budget.status === 'historico_incompleto') {
     return {
       title: 'Histórico de limites incompleto',
-      message: 'Parte dos limites desta competência não está registrada. Os indicadores do orçamento total estão indisponíveis.'
+      message: budget.message
     };
   }
 
@@ -214,10 +225,6 @@ const generateReportInsight = (
     };
   }
 
-  const budget = getMonthlyBudgetUsage(
-    summary.totalOutcome,
-    summary.totalPlannedLimit
-  );
   const remainingMessage =
     budget.percentage !== null &&
     budget.percentage > 0 &&
@@ -294,16 +301,14 @@ export const reportAnalysisService = {
       totalIncome - totalOutcome;
 
     const limits = new Map(categories.filter(category => category.type === 'outcome')
-      .map(category => [category, getCategoryMonthlyLimit(category, period.periodMonth, period.isCurrentMonth)] as const));
+      .map(category => [category, getCategoryMonthlyLimit(category, period.periodMonth)] as const));
 
     const groupedCategories = groupOutcomeTransactionsByCategory(
-      outcomeTransactions, categories, limits, period.isCurrentMonth
+      outcomeTransactions, categories, limits
     );
     const monthlyLimits = Array.from(limits.values());
-    const budgetHistoryUnavailable = !period.isCurrentMonth && (
-      monthlyLimits.some(limit => limit === null) ||
-      groupedCategories.some(category => category.amount > 0 && category.limit === null)
-    );
+    const budgetHistoryUnavailable = monthlyLimits.some(limit => limit === null) ||
+      groupedCategories.some(category => category.amount > 0 && category.limit === null);
 
     const topCategories =
       completeCategoryPercentages(

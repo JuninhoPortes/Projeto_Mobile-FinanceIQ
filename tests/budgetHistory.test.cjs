@@ -145,7 +145,7 @@ test('arquivamento mantém o limite até o mês do evento e homônimas não cons
   assert.equal(reportFor(2, [], stored()).totalPlannedLimit, 1000);
 });
 
-test('exportação recebe a competência correta, mantém valores comprovados e sinaliza lacunas', async () => {
+function capturePdf() {
   let html;
   const { reportPdfService } = loadTypeScript('src/services/reportPdfService.ts', {
     'react-native': { Platform: { OS: 'ios' } },
@@ -155,23 +155,103 @@ test('exportação recebe a competência correta, mantém valores comprovados e 
       writeAsStringAsync: async () => {}, EncodingType: { Base64: 'base64' }
     }
   });
+  return { exportReport: reportPdfService.exportMonthlyReport, getHtml: () => html };
+}
+
+test('exportação recebe a competência correta, mantém valores comprovados e sinaliza lacunas', async () => {
+  const pdf = capturePdf();
   const food = category({ id: 'food', monthly_limit: 1000, monthly_limits: { '2026-01': 500, '2026-02': 1000 } });
   const movements = [expense({ category_id: 'food', amount: 450 })];
-  const { saved, fileName } = await reportPdfService.exportMonthlyReport(reportFor(1, movements, [food]));
+  const { saved, fileName } = await pdf.exportReport(reportFor(1, movements, [food]));
   assert.ok(saved);
   assert.match(fileName, /Janeiro-2026/);
-  assert.match(html, /90,0%/);
-  assert.match(html, /R\$\s+500,00/);
-  assert.doesNotMatch(html, /R\$\s+1\.000,00/);
+  assert.match(pdf.getHtml(), /90,0%/);
+  assert.match(pdf.getHtml(), /R\$\s+500,00/);
+  assert.doesNotMatch(pdf.getHtml(), /R\$\s+1\.000,00/);
 
   const legacy = category({ id: 'legacy', name: 'Lazer', monthly_limit: 819 });
   movements.push(expense({ category: 'Lazer', category_id: 'legacy', amount: 100 }));
   const report = reportFor(1, movements, [food, legacy]);
   assert.equal(report.budgetHistoryUnavailable, true);
   assert.equal(report.balance, -550);
-  await reportPdfService.exportMonthlyReport(report);
-  assert.match(html, /Planejado nas categorias<\/span>\s*<strong>Indisponível/);
-  assert.match(html, /Limite sem histórico/);
-  assert.match(html, /90,0%/);
-  assert.doesNotMatch(html, /R\$\s+819,00/);
+  await pdf.exportReport(report);
+  assert.match(pdf.getHtml(), /Planejado nas categorias<\/span>\s*<strong>Indisponível/);
+  assert.match(pdf.getHtml(), /Limite sem histórico/);
+  assert.match(pdf.getHtml(), /90,0%/);
+  assert.doesNotMatch(pdf.getHtml(), /R\$\s+819,00/);
+});
+
+test('categoria legada desativada sem data mantém a mesma indicação antes e depois do fechamento', async () => {
+  const { categories, categoryService, setDate } = financialHistoryRuntime({
+    food: category({ monthly_limits: { '2026-02': 1000 } }),
+    archived: category({ name: 'Lazer', is_active: false, monthly_limit: 819 })
+  });
+  const archived = categories.get('archived');
+  const movements = [expense({ category_id: 'food', amount: 700, period_month: '2026-02' })];
+  const pdf = capturePdf();
+
+  for (const [current, clockMonth] of [[true, 2], [false, 3]]) {
+    setDate(2026, clockMonth);
+    const stored = await categoryService.listForPeriod('ana', '2026-02');
+    const report = reportFor(2, movements, stored, current);
+    assert.equal(report.budgetHistoryUnavailable, true);
+    assert.equal(report.topCategories[0].limit, 1000);
+    assert.equal(report.topCategories[0].percentageOfLimit, 70);
+    assert.equal(report.insightTitle, 'Histórico de limites incompleto');
+    await pdf.exportReport(report);
+    assert.match(pdf.getHtml(), /Planejado nas categorias<\/span>\s*<strong>Indisponível/);
+    assert.match(pdf.getHtml(), /70,0%/);
+    assert.doesNotMatch(pdf.getHtml(), /R\$\s+819,00/);
+  }
+
+  assert.equal(categories.get('archived'), archived);
+  assert.equal(archived.archived_period_month, undefined);
+});
+
+test('carimbo legado comprova exclusão somente após seu mês e preserva limites já registrados', () => {
+  const legacy = category({ id: 'legacy', name: 'Lazer', is_active: false, monthly_limit: 999,
+    monthly_limits: { '2026-01': 200, '2026-03': 300 }, updated_at: { seconds: new Date(2026, 3, 15).getTime() / 1000 } });
+  const food = category({ id: 'food', monthly_limits: { '2026-01': 500 } });
+
+  for (const [month, expected] of [[1, 200], [2, 200], [3, 300], [4, null], [5, 0]]) {
+    const movements = [expense({ category_id: 'legacy', category: 'Lazer', period_month: `2026-0${month}` })];
+    const open = reportFor(month, movements, [food, legacy], true);
+    const closed = reportFor(month, movements, [food, legacy]);
+    for (const report of [open, closed]) {
+      assert.equal(report.topCategories[0].limit, expected);
+      assert.equal(report.budgetHistoryUnavailable, expected === null);
+      assert.equal(report.totalPlannedLimit, 500 + (expected ?? 0));
+    }
+  }
+});
+
+test('categoria legada ativa só oferece limite após o registro da referência na competência corrente', async () => {
+  const { categoryService, categories, setDate } = financialHistoryRuntime({ food: category({ monthly_limit: 500 }) });
+  const movements = [expense({ category_id: 'food', amount: 450 })];
+  const before = [{ ...categories.get('food'), id: 'food' }];
+  for (const current of [true, false]) {
+    const report = reportFor(1, movements, before, current);
+    assert.equal(report.budgetHistoryUnavailable, true);
+    assert.equal(report.topCategories[0].limit, null);
+  }
+
+  const current = reportFor(1, movements, await categoryService.listForPeriod('ana', '2026-01'), true);
+  setDate(2026, 2);
+  const historical = reportFor(1, movements, await categoryService.listForPeriod('ana', '2026-01'));
+  for (const report of [current, historical]) {
+    assert.equal(report.budgetHistoryUnavailable, false);
+    assert.equal(report.topCategories[0].limit, 500);
+    assert.equal(report.topCategories[0].percentageOfLimit, 90);
+  }
+});
+
+test('despesa legada sem vínculo comprovado sinaliza limite desconhecido no mês corrente e no fechado', () => {
+  const food = category({ id: 'food', monthly_limits: { '2026-01': 500 } });
+  const movements = [expense({ category_id: 'food', amount: 100 }), expense({ category: 'Categoria antiga' })];
+  for (const current of [true, false]) {
+    const report = reportFor(1, movements, [food], current);
+    assert.equal(report.budgetHistoryUnavailable, true);
+    assert.equal(report.topCategories.find(row => row.name === 'Categoria antiga').limit, null);
+    assert.equal(report.topCategories.find(row => row.name === 'Alimentação').limit, 500);
+  }
 });

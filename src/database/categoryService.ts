@@ -81,6 +81,11 @@ const hasActiveName = (categories: Category[], name: string, exceptId?: string) 
 
 const hasBudgetHistory = (category: Category) => Object.keys(category.monthly_limits ?? {}).length > 0;
 
+const getInitialMonthlyLimit = (category: Category) => {
+  const limit = Number(category.monthly_limit);
+  return Number.isFinite(limit) && limit > 0 ? limit : 0;
+};
+
 const updateOwnedCategory = async (
   userId: string,
   id: string,
@@ -111,7 +116,7 @@ const archiveCategory = async (userId: string, id: string) => {
       is_active: false,
       archived_period_month: month,
       ...(category.type === 'outcome' && !hasBudgetHistory(category) && {
-        monthly_limits: { [month]: Number(category.monthly_limit) || 0 }
+        monthly_limits: { [month]: getInitialMonthlyLimit(category) }
       })
     };
   });
@@ -158,7 +163,7 @@ export const categoryService = {
       return updateOwnedCategory(userId, category.id, current => {
         if (current.type !== 'outcome' || !isActiveCategory(current) || hasBudgetHistory(current) ||
             periodService.getCurrentPeriodMonth() !== periodMonth) return;
-        return { monthly_limits: { [periodMonth]: Number(current.monthly_limit) || 0 } };
+        return { monthly_limits: { [periodMonth]: getInitialMonthlyLimit(current) } };
       });
     }));
   },

@@ -89,6 +89,14 @@ const timestampMillis = (value: unknown): number | undefined => {
   return undefined;
 };
 
+const timestampMonth = (value: unknown): string | undefined => {
+  const millis = timestampMillis(value);
+  if (millis === undefined || !Number.isFinite(millis)) return undefined;
+
+  const date = new Date(millis);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+};
+
 export const createCategoryResolver = (categories: Category[]) => {
   const byId = new Map(categories.map(category => [category.id, category]));
 
@@ -118,13 +126,9 @@ export const createCategoryResolver = (categories: Category[]) => {
 
 export const getCategoryMonthlyLimit = (
   category: Category,
-  periodMonth: string,
-  isCurrentMonth = false
+  periodMonth: string
 ): number | null => {
-  const createdAt = timestampMillis(category.created_at);
-  const created = createdAt === undefined ? undefined : new Date(createdAt);
-  const createdMonth = category.created_period_month ?? (created &&
-    `${created.getFullYear()}-${String(created.getMonth() + 1).padStart(2, '0')}`);
+  const createdMonth = category.created_period_month ?? timestampMonth(category.created_at);
 
   if ((createdMonth && periodMonth < createdMonth) ||
       (category.archived_period_month && periodMonth > category.archived_period_month)) {
@@ -132,16 +136,18 @@ export const getCategoryMonthlyLimit = (
   }
 
   const limits = category.monthly_limits ?? {};
-  const months = Object.keys(limits);
-  const effectiveMonth = months.sort().reverse().find(month => month <= periodMonth);
-  if (effectiveMonth) {
-    const amount = limits[effectiveMonth];
-    return Number.isFinite(amount) && amount >= 0 ? amount : null;
+  const months = Object.keys(limits).sort().reverse();
+  const effectiveMonth = months.find(month => month <= periodMonth);
+  const archivedWithoutPeriod = !category.archived_period_month && !isActiveCategory(category);
+  const hasLaterBudget = months.length > 0 && months[0] > periodMonth;
+
+  if (archivedWithoutPeriod && effectiveMonth !== periodMonth && !hasLaterBudget) {
+    // A desativação legada atualizava updated_at. O carimbo limita até quando
+    // a categoria poderia estar ativa, mas não identifica o mês do arquivamento.
+    const inactiveByMonth = timestampMonth(category.updated_at);
+    return inactiveByMonth && periodMonth > inactiveByMonth ? 0 : null;
   }
 
-  if (isCurrentMonth && isActiveCategory(category) && months.length === 0) {
-    return Math.max(0, Number(category.monthly_limit) || 0);
-  }
-
-  return null;
+  const amount = effectiveMonth ? limits[effectiveMonth] : undefined;
+  return amount !== undefined && Number.isFinite(amount) && amount >= 0 ? amount : null;
 };

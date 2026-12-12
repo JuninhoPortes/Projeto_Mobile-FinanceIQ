@@ -70,6 +70,7 @@ const period = {
 const category = (name, limit) => ({
   name,
   monthly_limit: limit,
+  monthly_limits: { [period.periodMonth]: Math.max(0, limit) },
   color: '#1B365D',
   icon: 'tag',
   type: 'outcome',
@@ -261,4 +262,18 @@ test('os serviços de categorias e relatórios mantêm as faixas individuais de 
     assert.equal(analysis.status, status);
     assert.equal(reportFor(transactions, categories).topCategories[0].status, status);
   }
+});
+
+test('Dashboard sinaliza histórico incompleto e omite o percentual global parcial', () => {
+  const legacy = { ...category('Lazer', 500), monthly_limits: undefined, is_active: false };
+  const report = reportFor([transaction('Moradia', 700)], [category('Moradia', 1000), legacy]);
+  const card = MonthPanoramaCard({ report });
+
+  assert.equal(report.budgetHistoryUnavailable, true);
+  assert.equal(report.topCategories[0].percentageOfLimit, 70);
+  assert.equal(textAt(card, 'panoramaBadgeText'), 'Orçamento indisponível');
+  assert.equal(textAt(card, 'panoramaProgressPercent'), 'Indisponível');
+  assert.equal(textAt(card, 'panoramaMessage'), report.insightMessage);
+  assert.equal(metricAt(card, 'Planejado').value, 'Indisponível');
+  assert.equal(metricAt(card, 'Restante').value, '—');
 });

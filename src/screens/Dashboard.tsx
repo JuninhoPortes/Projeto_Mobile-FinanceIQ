@@ -76,6 +76,13 @@ interface PanoramaVisualStatus {
 }
 
 const panoramaVisualStatus: Record<MonthlyBudgetStatus, PanoramaVisualStatus> = {
+  historico_incompleto: {
+    title: 'Histórico de limites incompleto',
+    badge: 'Orçamento indisponível',
+    color: '#1B365D',
+    backgroundColor: '#EAF0F6',
+    icon: 'information-outline'
+  },
   sem_despesas: {
     title: 'Mês pronto para começar',
     badge: 'Sem despesas',
@@ -638,9 +645,11 @@ export const MonthPanoramaCard = ({
 
   const budget = getMonthlyBudgetUsage(
     report.totalOutcome,
-    report.totalPlannedLimit
+    report.totalPlannedLimit,
+    report.budgetHistoryUnavailable
   );
   const status = panoramaVisualStatus[budget.status];
+  const budgetHistoryUnavailable = budget.status === 'historico_incompleto';
   const hasBudget = budget.percentage !== null;
   const isOverBudget = budget.status === 'excedido';
   const progress = Math.max(0, Math.min(budget.percentage ?? 0, 100));
@@ -737,7 +746,7 @@ export const MonthPanoramaCard = ({
           <Text style={styles.panoramaProgressPercent}>
             {budget.percentage !== null
               ? formatPercentage(budget.percentage)
-              : 'Sem limite'}
+              : budgetHistoryUnavailable ? 'Indisponível' : 'Sem limite'}
           </Text>
 
         </View>
@@ -769,7 +778,7 @@ export const MonthPanoramaCard = ({
 
         <PanoramaMetric
           label="Planejado"
-          value={formatCurrency(report.totalPlannedLimit)}
+          value={budgetHistoryUnavailable ? 'Indisponível' : formatCurrency(report.totalPlannedLimit)}
           icon="target"
           color="#1B365D"
         />
