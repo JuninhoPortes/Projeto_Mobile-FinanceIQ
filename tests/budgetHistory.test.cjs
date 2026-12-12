@@ -3,11 +3,13 @@ const test = require('node:test');
 const { loadTypeScript } = require('./helpers/receiptTestRuntime.cjs');
 const { category, expense, financialHistoryRuntime, financialRules, periods } = require('./helpers/financialHistoryRuntime.cjs');
 
-const { reportAnalysisService } = loadTypeScript('src/services/reportAnalysisService.ts', {
+const reportAnalysis = loadTypeScript('src/services/reportAnalysisService.ts', {
   '../constants/financialRules': financialRules
 });
+const { reportAnalysisService } = reportAnalysis;
 const { categoryAnalysisService } = loadTypeScript('src/services/categoryAnalysisService.ts', {
   '../constants/financialRules': financialRules,
+  './periodService': periods,
   './financialEducationService': loadTypeScript('src/services/financialEducationService.ts', {
     '../constants/financialRules': financialRules
   })
@@ -19,12 +21,12 @@ function reportFor(month, transactions, categories, isCurrentMonth = false) {
 }
 
 const centCases = [
-  ['igualdade exata', [0.30], 0.30, 0, 'proximo_limite', 'equilibrado'],
+  ['igualdade exata', [0.30], 0.30, 0, 'no_limite', 'equilibrado'],
   ['um centavo acima', [0.31], 0.30, -0.01, 'excedido', 'excesso'],
   ['um centavo abaixo', [0.29], 0.30, 0.01, 'proximo_limite', 'economia'],
   ['limite zero', [0.30], 0, -0.30, 'sem_limite', 'sem_limite'],
-  ['soma de R$ 0,10 e R$ 0,20', [0.10, 0.20], 0.30, 0, 'proximo_limite', 'equilibrado'],
-  ['mil despesas de R$ 0,10', Array(1000).fill(0.10), 100, 0, 'proximo_limite', 'equilibrado']
+  ['soma de R$ 0,10 e R$ 0,20', [0.10, 0.20], 0.30, 0, 'no_limite', 'equilibrado'],
+  ['mil despesas de R$ 0,10', Array(1000).fill(0.10), 100, 0, 'no_limite', 'equilibrado']
 ];
 
 for (const [name, amounts, limit, remaining, status, behavior] of centCases) {
@@ -148,6 +150,7 @@ test('arquivamento mantém o limite até o mês do evento e homônimas não cons
 function capturePdf() {
   let html;
   const { reportPdfService } = loadTypeScript('src/services/reportPdfService.ts', {
+    './reportAnalysisService': reportAnalysis,
     'react-native': { Platform: { OS: 'ios' } },
     'expo-print': { printToFileAsync: async options => { html = options.html; return { base64: 'fixture' }; } },
     'expo-file-system/legacy': {
@@ -157,6 +160,21 @@ function capturePdf() {
   });
   return { exportReport: reportPdfService.exportMonthlyReport, getHtml: () => html };
 }
+
+test('PDF usa No limite para a categoria e para o orçamento global somente na igualdade', async () => {
+  const pdf = capturePdf();
+  const food = category({ id: 'food', monthly_limits: { '2026-01': 0.30 } });
+  const equal = [0.10, 0.20].map(amount => expense({ category_id: 'food', amount }));
+  await pdf.exportReport(reportFor(1, equal, [food]));
+  assert.match(pdf.getHtml(), /<span class="status-pill status-no_limite">\s*No limite/);
+  assert.match(pdf.getHtml(), /<small class="status-pill status-no_limite">No limite<\/small>/);
+
+  for (const [amount, status] of [[0.29, 'proximo_limite'], [0.31, 'excedido']]) {
+    await pdf.exportReport(reportFor(1, [expense({ category_id: 'food', amount })], [food]));
+    assert.ok(pdf.getHtml().includes(`class="status-pill status-${status}"`));
+    assert.doesNotMatch(pdf.getHtml(), /class="status-pill status-no_limite"/);
+  }
+});
 
 test('exportação recebe a competência correta, mantém valores comprovados e sinaliza lacunas', async () => {
   const pdf = capturePdf();

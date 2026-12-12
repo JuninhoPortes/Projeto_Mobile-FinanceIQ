@@ -1,3 +1,5 @@
+import { feedback } from '../components/feedback/feedbackStore';
+import { FieldError } from '../components/feedback/Feedback';
 import React, {
   useState,
   useEffect,
@@ -13,7 +15,6 @@ import {
   SafeAreaView,
   ScrollView,
   Dimensions,
-  Alert,
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
@@ -65,6 +66,7 @@ export default function Login({
   // 📝 ESTADOS PARA MENSAGENS DE ERRO
   const [emailError, setEmailError] = useState('');
   const [passwordError, setPasswordError] = useState('');
+  const [nameError, setNameError] = useState('');
 
   // REFS PARA NAVEGAÇÃO ENTRE CAMPOS COM O TECLADO
   const emailRef = useRef<TextInput>(null);
@@ -124,10 +126,8 @@ export default function Login({
       !password
     ) {
 
-      Alert.alert(
-        'Atenção',
-        'Preencha e-mail e senha.'
-      );
+      if (!emailTratado) setEmailError('Preencha o e-mail.');
+      if (!password) setPasswordError('Preencha a senha.');
 
       return;
     }
@@ -183,7 +183,7 @@ export default function Login({
             error.message;
       }
 
-      Alert.alert(
+      feedback.error(
         'Erro',
         errorMessage
       );
@@ -212,38 +212,28 @@ export default function Login({
       !password
     ) {
 
-      Alert.alert(
-        'Atenção',
-        'Preencha todos os campos.'
-      );
+      if (!nomeTratado) setNameError('Preencha o nome completo.');
+      if (!emailTratado) setEmailError('Preencha o e-mail.');
+      if (!password) setPasswordError('Preencha a senha.');
 
       return;
     }
 
     // BLOQUEIA O CADASTRO SE O EMAIL TIVER ERRO
     if (emailError) {
-      Alert.alert(
-        'Atenção',
-        'Corrija o e-mail antes de continuar.'
-      );
+      emailRef.current?.focus();
       return;
     }
 
     // BLOQUEIA O CADASTRO SE A SENHA TIVER ERRO
     if (passwordError) {
-      Alert.alert(
-        'Atenção',
-        'Corrija a senha antes de continuar.'
-      );
+      passwordRef.current?.focus();
       return;
     }
 
     if (password.length < 6) {
 
-      Alert.alert(
-        'Atenção',
-        'Senha mínima de 6 caracteres.'
-      );
+      setPasswordError('Senha mínima de 6 caracteres.');
 
       return;
     }
@@ -253,10 +243,7 @@ export default function Login({
     const hasSpecial = /[@$!%*?&#]/.test(password);
 
     if (!hasNumber || !hasSpecial) {
-      Alert.alert(
-        'Atenção',
-        'A senha precisa ter pelo menos 1 número e 1 caractere especial (ex: @, #, $, !).'
-      );
+      setPasswordError('A senha precisa ter pelo menos 1 número e 1 caractere especial (ex: @, #, $, !).');
       return;
     }
 
@@ -279,7 +266,7 @@ export default function Login({
         }
       );
 
-      Alert.alert(
+      feedback.success(
         'Sucesso!',
         `Bem-vindo(a), ${nomeTratado}!`
       );
@@ -317,7 +304,7 @@ export default function Login({
             error.message;
       }
 
-      Alert.alert(
+      feedback.error(
         'Erro',
         errorMessage
       );
@@ -345,6 +332,7 @@ export default function Login({
     setPassword('');
 
     setEmailError('');
+    setNameError('');
 
     setPasswordError('');
     
@@ -492,13 +480,14 @@ export default function Login({
                         placeholder="Seu nome"
                         placeholderTextColor="#999"
                         value={displayName}
-                        onChangeText={setDisplayName}
+                        onChangeText={value => { setDisplayName(value); setNameError(''); }}
                         returnKeyType="next"
                         onSubmitEditing={() => emailRef.current?.focus()}
                         blurOnSubmit={false}
                       />
 
                     </View>
+                    <FieldError message={nameError} />
 
                   </>
                 )}
@@ -545,11 +534,7 @@ export default function Login({
 
                 </View>
 
-                {!!emailError && (
-                  <Text style={styles.errorText}>
-                    {emailError}
-                  </Text>
-                )}
+                <FieldError message={emailError} />
 
                 {/* SENHA */}
                 <Text style={styles.label}>
@@ -574,7 +559,10 @@ export default function Login({
                     placeholderTextColor="#999"
                     secureTextEntry={!showPassword}
                     value={password}
-                    onChangeText={setPassword}
+                    onChangeText={value => {
+                      setPassword(value);
+                      if (isLoginTab) setPasswordError('');
+                    }}
                     returnKeyType="done"
                     onSubmitEditing={
                       isLoginTab
@@ -603,12 +591,7 @@ export default function Login({
 
                 </View>
 
-                {/* ERRO DA SENHA — SÓ APARECE NA ABA CRIAR CONTA */}
-                {!isLoginTab && !!passwordError && (
-                  <Text style={styles.errorText}>
-                    {passwordError}
-                  </Text>
-                )}
+                <FieldError message={passwordError} />
 
                 {/* BOTÃO */}
                 <TouchableOpacity
@@ -771,15 +754,6 @@ const styles = StyleSheet.create({
 
   eyeIcon: {
     padding: 5
-  },
-
-  // ESTILO ÚNICO PARA TODOS OS ERROS
-  errorText: {
-    color: '#e74c3c',
-    fontSize: 12,
-    marginBottom: 15,
-    paddingLeft: 5,
-    fontWeight: '500'
   },
 
   button: {

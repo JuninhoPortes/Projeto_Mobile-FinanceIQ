@@ -31,11 +31,13 @@ const reportAnalysis = loadTypeScript('src/services/reportAnalysisService.ts', {
 });
 const { categoryAnalysisService } = loadTypeScript('src/services/categoryAnalysisService.ts', {
   '../constants/financialRules': financialRules,
+  './periodService': loadTypeScript('src/services/periodService.ts'),
   './financialEducationService': loadTypeScript('src/services/financialEducationService.ts', {
     '../constants/financialRules': financialRules
   })
 });
 const { MonthPanoramaCard } = loadTypeScript('src/screens/Dashboard.tsx', {
+  '../components/feedback/Feedback': { FeedbackNotice: 'FeedbackNotice' },
   react: {
     createElement: (type, props, ...children) => ({ type, props: { ...props, children } })
   },
@@ -151,7 +153,8 @@ const budgetBands = [
   { spent: 5000, usage: 50, shown: '50%', badge: 'Em acompanhamento', color: '#9A6B00', feedback: /pelo menos metade/ },
   { spent: 7499, usage: 74.99, shown: '75%', badge: 'Em acompanhamento', color: '#9A6B00', feedback: /pelo menos metade/ },
   { spent: 7500, usage: 75, shown: '75%', badge: 'Próximo do limite', color: '#B76300', feedback: /próximo de atingir/ },
-  { spent: 10000, usage: 100, shown: '100%', badge: 'Próximo do limite', color: '#B76300', feedback: /atingiram o limite/ },
+  { spent: 9999, usage: 99.99, shown: '100%', badge: 'Próximo do limite', color: '#B76300', feedback: /próximo de atingir/ },
+  { spent: 10000, usage: 100, shown: '100%', badge: 'No limite', color: '#B76300', feedback: /atingiram o limite/ },
   { spent: 10001, usage: 100.01, shown: '100%', badge: 'Orçamento excedido', color: '#C0392B', feedback: /ultrapassaram o orçamento/ }
 ];
 
@@ -228,6 +231,21 @@ test('o orçamento global pode ser excedido com categorias dentro dos seus limit
   assert.deepEqual(fillAt(card), { width: '100%', backgroundColor: '#C0392B' });
 });
 
+test('categoria no limite gera alerta próprio e mantém a classificação global independente', () => {
+  const categories = [category('Educação', 0.30), category('Moradia', 1)];
+  const transactions = [transaction('Educação', 0.10), transaction('Educação', 0.20)];
+  const report = reportFor(transactions, categories);
+  const analysis = categoryAnalysisService.analyzeCategories(categories, transactions, referenceDate);
+  const summary = categoryAnalysisService.getSummary(analysis);
+
+  assert.equal(summary.atLimitCount, 1);
+  assert.equal(summary.nearLimitCount, 0);
+  assert.equal(summary.exceededCount, 0);
+  assert.equal(report.topCategories[0].status, 'no_limite');
+  assert.match(report.insightMessage, /Uma categoria atingiu o próprio limite mensal/);
+  assert.equal(textAt(MonthPanoramaCard({ report }), 'panoramaBadgeText'), 'Dentro do planejado');
+});
+
 test('valores monetários decimais preservam as fronteiras de 75% e 100%', () => {
   const near = reportFor([transaction('Moradia', 0.15)], [category('Moradia', 0.20)]);
   const atLimit = reportFor(
@@ -237,7 +255,7 @@ test('valores monetários decimais preservam as fronteiras de 75% e 100%', () =>
 
   assert.equal(fillAt(MonthPanoramaCard({ report: near })).width, '75%');
   const card = MonthPanoramaCard({ report: atLimit });
-  assert.equal(textAt(card, 'panoramaBadgeText'), 'Próximo do limite');
+  assert.equal(textAt(card, 'panoramaBadgeText'), 'No limite');
   assert.match(textAt(card, 'panoramaMessage'), /atingiram o limite/);
   assert.equal(metricAt(card, 'Restante').value, currency(0));
   assert.equal(metricAt(card, 'Acima'), undefined);
@@ -250,7 +268,7 @@ test('os serviços de categorias e relatórios mantêm as faixas individuais de 
     [6000, 10000, 'atencao'],
     [8499, 10000, 'atencao'],
     [8500, 10000, 'proximo_limite'],
-    [10000, 10000, 'proximo_limite'],
+    [10000, 10000, 'no_limite'],
     [10001, 10000, 'excedido'],
     [1000, 0, 'sem_limite']
   ];

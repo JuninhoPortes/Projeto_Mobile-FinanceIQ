@@ -71,7 +71,7 @@ function financialHistoryRuntime(initialCategories = {}, initialTransactions = {
     'firebase/firestore': firestore,
     '../../firebaseConfig': { db: {} },
     '../constants/financialRules': financialRules,
-    '../services/periodService': { periodService }
+    '../services/periodService': { ...periods, periodService }
   };
   const { categoryService } = loadTypeScript('src/database/categoryService.ts', {
     ...dependencies, '../constants/defaultCategories': defaultCategories

@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { loadTypeScript, createHookRuntime, find, text, button, native } = require('./helpers/receiptTestRuntime.cjs');
+const { category, financialHistoryRuntime, periods } = require('./helpers/financialHistoryRuntime.cjs');
 const { prepareReceiptFormPatch } = loadTypeScript('src/services/receiptFormService.ts');
 const financialRules = loadTypeScript('src/constants/financialRules.ts', {}, { Date });
 const categoryKeywords = loadTypeScript('src/constants/categoryKeywords.ts');
@@ -20,11 +21,14 @@ const analysis = (status = 'success') => ({
 });
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const input = (runtime, placeholder) => find(runtime.tree, node => node.type === 'TextInput' && node.props.placeholder === placeholder);
+const fieldError = (runtime, message) => find(runtime.tree, node => node.type === 'FieldError' && message.test(node.props.message ?? ''));
+const sharedFeedbackComponents = { FeedbackModal: 'Modal', FieldError: 'FieldError', FeedbackNotice: 'FeedbackNotice' };
 
 async function screenRuntime(options = {}) {
   const runtime = createHookRuntime();
   const writes = [];
   const alerts = [];
+  const snackbars = [];
   const updates = [];
   const removals = [];
   const loadedCategories = options.categories ?? categories;
@@ -33,8 +37,9 @@ async function screenRuntime(options = {}) {
   let rejectSave;
   const transactionService = {
     listAll: async () => options.transactions ?? [],
-    add: (uid, data) => {
-      writes.push({ uid, data });
+    add: (uid, data, selectedDate) => {
+      writes.push({ uid, data, selectedDate });
+      if (options.addTransaction) return options.addTransaction(uid, data, selectedDate);
       return new Promise((resolve, reject) => { releaseSave = resolve; rejectSave = reject; });
     },
     updateAmount: async (id, amount) => { updates.push({ id, amount }); },
@@ -49,7 +54,12 @@ async function screenRuntime(options = {}) {
       }
       return memo.current.callback;
     } },
-    'react-native': { ...native, Alert: { alert: (...args) => alerts.push(args) } },
+    'react-native': native,
+    '../components/feedback/Feedback': sharedFeedbackComponents,
+    '../components/feedback/feedbackStore': { feedback: {
+      error: (...args) => alerts.push(args), confirm: (...args) => alerts.push(args),
+      success: (...args) => snackbars.push(args)
+    } },
     '@expo/vector-icons': { MaterialCommunityIcons: 'Icon' },
     '@react-navigation/native': { useFocusEffect: callback => runtime.react.useEffect(callback, [callback]) },
     '../constants/financialRules': financialRules,
@@ -61,6 +71,7 @@ async function screenRuntime(options = {}) {
         shouldAutoSelect: true
       }
     } },
+    '../services/periodService': periods,
     '../../firebaseConfig': { auth: { currentUser: options.user === undefined ? { uid: 'test-user' } : options.user } },
     '../components/ReceiptImportSection': { default: 'ReceiptImportSection' },
     '../services/receiptFormService': { prepareReceiptFormPatch }
@@ -73,7 +84,7 @@ async function screenRuntime(options = {}) {
     runtime.render();
   }
   return {
-    runtime, writes, alerts, updates, removals, categoryReads: () => categoryReads,
+    runtime, writes, alerts, snackbars, updates, removals, categoryReads: () => categoryReads,
     releaseSave: () => releaseSave(),
     rejectSave: () => rejectSave(new Error('Falha fictícia de persistência'))
   };
@@ -81,11 +92,14 @@ async function screenRuntime(options = {}) {
 
 test('integração preenche formulário, mantém categoria importada e restaura sugestão ao editar', async () => {
   const { runtime, writes } = await screenRuntime();
+  input(runtime, 'DD/MM/AAAA').props.onChangeText('12112026');
+  runtime.render();
   let section = find(runtime.tree, node => node.type === 'ReceiptImportSection');
   assert.equal(section.props.onApply(analysis()), true);
   runtime.render();
   assert.equal(input(runtime, 'Ex: Netflix').props.value, 'Compra simulada');
   assert.equal(input(runtime, '0,00').props.value, '129,90');
+  assert.equal(input(runtime, 'DD/MM/AAAA').props.value, '12/11/2026');
   const selectedCategory = find(runtime.tree, node => node.type === 'TouchableOpacity' && text(node) === 'Lazer');
   assert.equal(selectedCategory.props.style[1].backgroundColor, '#333333');
   assert.equal(writes.length, 0);
@@ -123,14 +137,16 @@ test('leitura parcial preserva tipo e categoria; somente Salvar persiste e bloqu
 });
 
 test('cadastro manual sem importação mantém validações e o payload existente', async () => {
-  const { runtime, writes, alerts, releaseSave } = await screenRuntime();
+  const { runtime, writes, releaseSave } = await screenRuntime();
   await button(runtime.tree, 'Salvar').props.onPress();
-  assert.equal(alerts.at(-1)[1], 'Preencha o valor.');
+  runtime.render();
+  assert.ok(fieldError(runtime, /Preencha o valor/));
   assert.equal(writes.length, 0);
   input(runtime, '0,00').props.onChangeText('7500');
   runtime.render();
   await button(runtime.tree, 'Salvar').props.onPress();
-  assert.equal(alerts.at(-1)[1], 'Preencha a descrição.');
+  runtime.render();
+  assert.ok(fieldError(runtime, /Preencha a descrição/));
   input(runtime, 'Ex: Netflix').props.onChangeText('Compra manual');
   runtime.render();
   const pending = button(runtime.tree, 'Salvar').props.onPress();
@@ -142,6 +158,123 @@ test('cadastro manual sem importação mantém validações e o payload existent
   assert.equal(writes[0].data.category, 'Alimentação');
   releaseSave();
   await pending;
+  runtime.unmount();
+});
+
+test('cadastro manual separa R$ 80 em 12/11 de R$ 30 em 12/12 na categoria HML Competência', async () => {
+  const hml = category({ id: 'hml', name: 'HML Competência', monthly_limit: 100,
+    created_period_month: '2026-11', monthly_limits: { '2026-12': 100 } });
+  const { transactionService, transactions, setDate } = financialHistoryRuntime({ hml });
+  setDate(2026, 12, 12);
+  const { runtime, writes } = await screenRuntime({ categories: [hml], user: { uid: 'ana' },
+    addTransaction: transactionService.add });
+
+  for (const [day, cents, label] of [['12/11/2026', '8000', 'Despesa novembro'], ['12/12/2026', '3000', 'Despesa dezembro']]) {
+    if (writes.length) {
+      find(runtime.tree, node => node.type === 'TouchableOpacity' &&
+        !!find(node, child => child.type === 'Icon' && child.props.name === 'plus')).props.onPress();
+      runtime.render();
+    }
+    input(runtime, 'Ex: Netflix').props.onChangeText(label);
+    input(runtime, '0,00').props.onChangeText(cents);
+    const dateField = input(runtime, 'DD/MM/AAAA');
+    assert.ok(dateField, 'O formulário manual precisa aceitar a data do lançamento');
+    dateField.props.onChangeText(day);
+    runtime.render();
+    button(runtime.tree, 'HML Competência').props.onPress();
+    runtime.render();
+    await button(runtime.tree, 'Salvar').props.onPress();
+    runtime.render();
+  }
+
+  assert.deepEqual(Array.from(transactions.values(), row => row.period_month), ['2026-11', '2026-12']);
+  assert.deepEqual(Array.from(transactions.values(), row => {
+    const date = new Date(row.date.seconds * 1000);
+    return [date.getFullYear(), date.getMonth() + 1, date.getDate(), row.amount];
+  }), [[2026, 11, 12, 80], [2026, 12, 12, 30]]);
+
+  const { categoryAnalysisService } = loadTypeScript('src/services/categoryAnalysisService.ts', {
+    '../constants/financialRules': financialRules,
+    './periodService': periods,
+    './financialEducationService': loadTypeScript('src/services/financialEducationService.ts', {
+      '../constants/financialRules': financialRules
+    })
+  }, { Date });
+  const { reportAnalysisService } = loadTypeScript('src/services/reportAnalysisService.ts', {
+    '../constants/financialRules': financialRules
+  });
+  const december = await transactionService.listByPeriod('ana', '2026-12');
+  const [analysis] = categoryAnalysisService.analyzeCategories([hml], december, new Date(2026, 11, 12));
+  assert.deepEqual(
+    [analysis.spent, analysis.monthly_limit, analysis.rawPercentageUsed, analysis.remaining, analysis.status],
+    [30, 100, 30, 70, 'controlado']
+  );
+  assert.equal(analysis.monthlyTransactions.length, 1);
+  assert.equal(reportAnalysisService.generateMonthlyReport(
+    december, [hml], periods.periodService.getMonthPeriodFromDate(new Date(2026, 11, 12))
+  ).totalOutcome, 30);
+
+  const november = await transactionService.listByPeriod('ana', '2026-11');
+  const report = reportAnalysisService.generateMonthlyReport(
+    november, [hml], periods.periodService.getMonthPeriodFromDate(new Date(2026, 10, 12))
+  );
+  assert.equal(report.totalOutcome, 80);
+  assert.equal(report.topCategories[0].limit, null);
+  assert.equal(report.budgetHistoryUnavailable, true);
+  runtime.unmount();
+});
+
+test('cadastro mostra confirmação com a data efetiva somente depois de persistir', async () => {
+  const { runtime, alerts, snackbars, releaseSave } = await screenRuntime();
+  input(runtime, 'Ex: Netflix').props.onChangeText('Compra manual');
+  input(runtime, '0,00').props.onChangeText('30');
+  input(runtime, 'DD/MM/AAAA').props.onChangeText('12122026');
+  runtime.render();
+  const pending = button(runtime.tree, 'Salvar').props.onPress();
+  runtime.render();
+  assert.equal(snackbars.length, 0);
+  releaseSave();
+  await pending;
+  runtime.render();
+
+  assert.deepEqual(snackbars, [['Lançamento salvo', 'Data do lançamento · 12/12/2026']]);
+  assert.equal(alerts.length, 0);
+  runtime.unmount();
+});
+
+test('lista apresenta datas efetivas e omite o dia de registros incompletos', async () => {
+  const local = (day) => new Date(2026, 11, day);
+  const records = [
+    ['manual', { date: { toDate: () => local(12) } }, '12/12/2026'],
+    ['fiscal', { date: local(13), identifiedDate: '2026-11-10' }, '13/12/2026'],
+    ['fixo', { description: 'Moradia', date: local(1), is_fixed: true }, '01/12/2026'],
+    ['open-finance', { original_date: '2026-12-02', date: local(18), imported_at: local(20) }, '02/12/2026'],
+    ['legado', { date: { seconds: local(7).getTime() / 1000 }, original_date: '2026-11-31' }, '07/12/2026'],
+    ['incompleto', { date: '2026-12', created_at: local(5), period_month: '2026-12' }, null]
+  ];
+  const { runtime } = await screenRuntime({ openNew: false, transactions: records.map(([id, fields]) => ({
+    id, description: id, type: 'outcome', category: 'Alimentação', amount: 10, ...fields
+  })) });
+
+  for (const [id, , date] of records) {
+    const row = find(runtime.tree, node => node.type === 'TouchableOpacity' && node.props.key === id);
+    assert.ok(row);
+    if (date) assert.ok(text(row).includes(date));
+    else assert.doesNotMatch(text(row), /\d{2}\/\d{2}\/\d{4}/);
+  }
+  runtime.unmount();
+});
+
+test('cadastro manual rejeita 31/11 sem gravar na competência seguinte', async () => {
+  const { runtime, writes } = await screenRuntime();
+  input(runtime, 'Ex: Netflix').props.onChangeText('Despesa inválida');
+  input(runtime, '0,00').props.onChangeText('8000');
+  input(runtime, 'DD/MM/AAAA').props.onChangeText('31/11/2026');
+  runtime.render();
+  await button(runtime.tree, 'Salvar').props.onPress();
+  runtime.render();
+  assert.ok(fieldError(runtime, /Informe uma data válida/));
+  assert.equal(writes.length, 0);
   runtime.unmount();
 });
 
@@ -172,6 +305,7 @@ function importRuntime(props = {}, mode) {
   const component = loadTypeScript('src/components/ReceiptImportSection.tsx', {
     react: runtime.react,
     'react-native': native,
+    './feedback/Feedback': sharedFeedbackComponents,
     '@expo/vector-icons': { MaterialCommunityIcons: 'Icon' },
     '@react-navigation/native': { useIsFocused: () => focused },
     '../services/receiptAcquisitionService': {
@@ -225,12 +359,12 @@ test('categoria pendente da importação tem aviso e destaque; seleção remove 
       message: mode === 'backend-real' ? 'Leitura parcial do documento. Confira os campos.' : 'Dados demonstrativos. Leitura parcial.' });
     await pending; f.runtime.render(); child.runtime.render();
     assert.equal(text(receiptCategoryWarning(f.runtime)), receiptCategoryMessage);
-    assert.equal(receiptCategoryWarning(f.runtime).props.accessibilityLiveRegion, 'polite');
+    assert.equal(receiptCategoryWarning(f.runtime).props.tone, 'warning');
     assert.equal(categorySection(f.runtime).props.style.borderColor, '#B45309');
     assert.equal(categorySection(f.runtime).props.style.borderWidth, 2);
     assert.equal(f.writes.length, 0);
     await button(f.runtime.tree, 'Salvar').props.onPress(); f.runtime.render();
-    assert.equal(f.writes.length, 0); assert.equal(f.alerts.at(-1)[0], 'Categoria obrigatória');
+    assert.equal(f.writes.length, 0); assert.ok(fieldError(f.runtime, /válida e ativa.*tipo/));
     button(f.runtime.tree, 'Compras').props.onPress(); f.runtime.render();
     assert.equal(receiptCategoryWarning(f.runtime), undefined); assert.equal(categorySection(f.runtime).props.style, undefined);
     assert.match(text(child.runtime.tree), /[Ll]eitura parcial/);
@@ -275,8 +409,7 @@ test('seleção obsoleta, inativa ou incompatível após importação volta a de
     assert.equal(text(receiptCategoryWarning(f.runtime)), receiptCategoryMessage);
     assert.equal(categorySection(f.runtime).props.style.borderWidth, 2);
     await button(f.runtime.tree, 'Salvar').props.onPress(); f.runtime.render();
-    assert.equal(f.writes.length, 0); assert.equal(f.alerts.at(-1)[0], 'Categoria obrigatória');
-    assert.match(f.alerts.at(-1)[1], /válida e ativa.*tipo/);
+    assert.equal(f.writes.length, 0); assert.ok(fieldError(f.runtime, /válida e ativa.*tipo/));
     f.runtime.unmount();
   }
 });
@@ -324,7 +457,7 @@ test('edição personalizada bloqueia categoria inativa e permite correção vá
   }] });
   find(f.runtime.tree, node => node.type === 'TouchableOpacity' && node.props.key === 'custom-category').props.onPress(); f.runtime.render();
   await button(f.runtime.tree, 'Salvar').props.onPress(); f.runtime.render();
-  assert.equal(f.updates.length, 0); assert.equal(f.alerts.at(-1)[0], 'Categoria obrigatória');
+  assert.equal(f.updates.length, 0); assert.ok(fieldError(f.runtime, /válida e ativa.*tipo/));
   assert.equal(receiptCategoryWarning(f.runtime), undefined);
   button(f.runtime.tree, 'Alimentação').props.onPress(); f.runtime.render();
   await button(f.runtime.tree, 'Salvar').props.onPress();
@@ -718,7 +851,8 @@ test('motor real: tipo recebido na importação limpa manual incompatível e exi
   assert.equal(categorySelected(f.runtime, 'Receita'), false);
   assert.equal(button(f.runtime.tree, 'Compras'), undefined);
   await button(f.runtime.tree, 'Salvar').props.onPress();
-  assert.equal(f.alerts.at(-1)[0], 'Categoria obrigatória');
+  f.runtime.render();
+  assert.ok(fieldError(f.runtime, /válida e ativa.*tipo/));
   assert.equal(f.writes.length, 0);
   f.runtime.unmount();
 });
@@ -1114,7 +1248,7 @@ test('exclusão personalizada ainda exige confirmação e fixos não exibem excl
 
 test('falha no salvamento preserva valores e permite nova tentativa', async () => {
   const fixture = await screenRuntime();
-  const { runtime, writes, alerts } = fixture;
+  const { runtime, writes, alerts, snackbars } = fixture;
   find(runtime.tree, node => node.type === 'ReceiptImportSection').props.onApply(analysis());
   runtime.render();
   const pending = button(runtime.tree, 'Salvar').props.onPress();
@@ -1122,6 +1256,7 @@ test('falha no salvamento preserva valores e permite nova tentativa', async () =
   await pending;
   runtime.render();
   assert.equal(alerts.at(-1)[1], 'Não foi possível salvar.');
+  assert.equal(snackbars.length, 0);
   assert.equal(input(runtime, '0,00').props.value, '129,90');
   assert.equal(input(runtime, 'Ex: Netflix').props.value, 'Compra simulada');
   assert.equal(button(runtime.tree, 'Salvar').props.disabled, false);
@@ -1133,18 +1268,20 @@ test('falha no salvamento preserva valores e permite nova tentativa', async () =
 });
 
 test('valor zero, categoria ausente e usuário sem autenticação impedem persistência', async () => {
-  const { runtime, writes, alerts } = await screenRuntime();
+  const { runtime, writes } = await screenRuntime();
   input(runtime, '0,00').props.onChangeText('0');
   input(runtime, 'Ex: Netflix').props.onChangeText('Compra manual');
   runtime.render();
   await button(runtime.tree, 'Salvar').props.onPress();
-  assert.equal(alerts.at(-1)[1], 'Insira um valor válido maior que zero.');
+  runtime.render();
+  assert.ok(fieldError(runtime, /Insira um valor válido maior que zero/));
   input(runtime, '0,00').props.onChangeText('5000');
   runtime.render();
   button(runtime.tree, 'Alimentação').props.onPress();
   runtime.render();
   await button(runtime.tree, 'Salvar').props.onPress();
-  assert.equal(alerts.at(-1)[0], 'Categoria obrigatória');
+  runtime.render();
+  assert.ok(fieldError(runtime, /válida e ativa.*tipo/));
   assert.equal(writes.length, 0);
   runtime.unmount();
   const noUser = await screenRuntime({ user: null });

@@ -5,13 +5,13 @@ export type CategoryStatus =
   | 'controlado'
   | 'atencao'
   | 'proximo_limite'
+  | 'no_limite'
   | 'excedido'
   | 'sem_limite';
 
 export const financialRules = {
   attentionPercentage: 60,
-  nearLimitPercentage: 85,
-  exceededPercentage: 100
+  nearLimitPercentage: 85
 };
 
 const toBudgetCents = (amount: number) => {
@@ -40,8 +40,10 @@ export const getCategoryBudgetUsage = (spent: number, limit: number) => {
 
   if (percentage === null) {
     status = 'sem_limite';
-  } else if (percentage > financialRules.exceededPercentage) {
+  } else if (remaining < 0) {
     status = 'excedido';
+  } else if (remaining === 0) {
+    status = 'no_limite';
   } else if (percentage >= financialRules.nearLimitPercentage) {
     status = 'proximo_limite';
   } else if (percentage >= financialRules.attentionPercentage) {
@@ -57,6 +59,7 @@ export const categoryStatusLabels: Record<CategoryStatus, string> = {
   controlado: 'Controlado',
   atencao: 'Atenção',
   proximo_limite: 'Próximo do limite',
+  no_limite: 'No limite',
   excedido: 'Excedido',
   sem_limite: 'Sem limite definido'
 };
@@ -65,6 +68,7 @@ export const categoryStatusDescriptions: Record<CategoryStatus, string> = {
   controlado: 'A categoria está dentro de um uso saudável do orçamento mensal.',
   atencao: 'A categoria já consumiu uma parte relevante do orçamento mensal.',
   proximo_limite: 'A categoria está próxima de atingir o limite planejado.',
+  no_limite: 'A categoria atingiu o limite mensal definido.',
   excedido: 'A categoria ultrapassou o limite mensal definido.',
   sem_limite: 'A categoria ainda não possui um limite mensal configurado.'
 };

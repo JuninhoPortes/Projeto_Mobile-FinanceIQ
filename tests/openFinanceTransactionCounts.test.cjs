@@ -23,9 +23,7 @@ function service(overrides = {}) {
     '../../firebaseConfig': { db: {} },
     './categoryService': { categoryService: { listActive: async () => [] } },
     '../constants/financialRules': loadTypeScript('src/constants/financialRules.ts'),
-    '../services/periodService': { periodService: {
-      getPeriodMonthFromDate: date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
-    } }
+    '../services/periodService': loadTypeScript('src/services/periodService.ts', {}, { Date })
   }, { Date }).transactionService;
 }
 

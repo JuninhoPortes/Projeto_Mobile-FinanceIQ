@@ -60,6 +60,7 @@ const monthlyBudgetMessages = {
   dentro_do_planejado: 'Menos da metade do orçamento mensal foi utilizada.',
   em_acompanhamento: 'Você já utilizou pelo menos metade do orçamento mensal.',
   proximo_do_limite: 'O orçamento mensal está próximo de atingir o limite planejado.',
+  no_limite: 'As despesas atingiram o limite do orçamento mensal.',
   excedido: 'As despesas ultrapassaram o orçamento mensal planejado.'
 };
 
@@ -75,6 +76,7 @@ export const getMonthlyBudgetUsage = (
   }
 
   const percentage = getBudgetUsagePercentage(totalOutcome, totalPlannedLimit);
+  const remaining = getBudgetRemaining(totalPlannedLimit, totalOutcome);
 
   let status: MonthlyBudgetStatus;
 
@@ -82,22 +84,22 @@ export const getMonthlyBudgetUsage = (
     status = 'sem_despesas';
   } else if (percentage === null) {
     status = 'sem_orcamento';
+  } else if (remaining < 0) {
+    status = 'excedido';
+  } else if (remaining === 0) {
+    status = 'no_limite';
   } else if (percentage < 50) {
     status = 'dentro_do_planejado';
   } else if (percentage < 75) {
     status = 'em_acompanhamento';
-  } else if (percentage <= 100) {
-    status = 'proximo_do_limite';
   } else {
-    status = 'excedido';
+    status = 'proximo_do_limite';
   }
 
   return {
     status,
     percentage,
-    message: percentage === 100
-      ? 'As despesas atingiram o limite do orçamento mensal.'
-      : monthlyBudgetMessages[status]
+    message: monthlyBudgetMessages[status]
   };
 };
 
@@ -194,6 +196,7 @@ const generateReportInsight = (
     totalRemainingLimit: number;
     biggestExpenseCategory?: ReportCategoryItem;
     exceededCategoriesCount: number;
+    atLimitCategoriesCount: number;
   }
 ) => {
   const budget = getMonthlyBudgetUsage(
@@ -237,7 +240,12 @@ const generateReportInsight = (
       : summary.exceededCategoriesCount > 1
         ? ` ${summary.exceededCategoriesCount} categorias ultrapassaram seus limites mensais individuais.`
         : '';
-  const budgetFeedback = budget.message + remainingMessage + categoryMessage;
+  const atLimitCategoryMessage = summary.atLimitCategoriesCount === 1
+    ? ' Uma categoria atingiu o próprio limite mensal.'
+    : summary.atLimitCategoriesCount > 1
+      ? ` ${summary.atLimitCategoriesCount} categorias atingiram seus limites mensais individuais.`
+      : '';
+  const budgetFeedback = budget.message + remainingMessage + atLimitCategoryMessage + categoryMessage;
 
   if (summary.balance > 0) {
     return {
@@ -358,7 +366,8 @@ export const reportAnalysisService = {
         totalPlannedLimit,
         totalRemainingLimit,
         biggestExpenseCategory,
-        exceededCategoriesCount
+        exceededCategoriesCount,
+        atLimitCategoriesCount: topCategories.filter(category => category.status === 'no_limite').length
       });
 
     return {

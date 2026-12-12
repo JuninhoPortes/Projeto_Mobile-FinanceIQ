@@ -1,3 +1,5 @@
+import { feedback } from '../components/feedback/feedbackStore';
+import { FeedbackModal as Modal, FieldError } from '../components/feedback/Feedback';
 import React, {
   useCallback,
   useMemo,
@@ -12,9 +14,7 @@ import {
   SafeAreaView,
   TouchableOpacity,
   ActivityIndicator,
-  Modal,
   TextInput,
-  Alert,
   KeyboardAvoidingView,
   Platform
 } from 'react-native';
@@ -343,7 +343,7 @@ export default function MetasFinanceiras() {
         error
       );
 
-      Alert.alert(
+      feedback.error(
         'Erro',
         'Não foi possível carregar suas metas financeiras.'
       );
@@ -368,7 +368,11 @@ export default function MetasFinanceiras() {
     }));
   };
 
+  const [formSubmitted, setFormSubmitted] = useState(false);
+  const [amountSubmitted, setAmountSubmitted] = useState(false);
+
   const openCreateModal = () => {
+    setFormSubmitted(false);
     setEditingGoal(null);
     setForm(emptyForm);
     setFormVisible(true);
@@ -377,6 +381,7 @@ export default function MetasFinanceiras() {
   const openEditModal = (
     goal: FinancialGoal
   ) => {
+    setFormSubmitted(false);
     setEditingGoal(goal);
 
     setForm({
@@ -403,37 +408,9 @@ export default function MetasFinanceiras() {
     setForm(emptyForm);
   };
 
-  const validateGoalForm = () => {
-    const title =
-      form.title.trim();
-
-    const targetAmount =
-      moneyToNumber(form.targetAmount);
-
-    if (!title) {
-      Alert.alert(
-        'Nome obrigatório',
-        'Informe um nome para a meta financeira.'
-      );
-
-      return false;
-    }
-
-    if (targetAmount <= 0) {
-      Alert.alert(
-        'Valor-alvo obrigatório',
-        'Informe um valor-alvo maior que zero para a meta.'
-      );
-
-      return false;
-    }
-
-    return true;
-  };
-
   const handleSaveGoal = async () => {
     if (!user?.uid) {
-      Alert.alert(
+      feedback.error(
         'Usuário não autenticado',
         'Faça login novamente para salvar suas metas.'
       );
@@ -441,7 +418,8 @@ export default function MetasFinanceiras() {
       return;
     }
 
-    if (!validateGoalForm()) {
+    setFormSubmitted(true);
+    if (!form.title.trim() || moneyToNumber(form.targetAmount) <= 0) {
       return;
     }
 
@@ -477,13 +455,14 @@ export default function MetasFinanceiras() {
       await loadGoals();
 
       closeFormModal();
+      feedback.success(editingGoal?.id ? 'Meta atualizada' : 'Meta criada');
     } catch (error: any) {
       console.error(
         'Erro ao salvar meta:',
         error
       );
 
-      Alert.alert(
+      feedback.error(
         'Erro ao salvar',
         error?.message ||
           'Não foi possível salvar a meta financeira.'
@@ -497,6 +476,7 @@ export default function MetasFinanceiras() {
     goal: FinancialGoal,
     mode: 'add' | 'replace' = 'add'
   ) => {
+    setAmountSubmitted(false);
     setSelectedGoal(goal);
     setAmountMode(mode);
     setAmountValue('');
@@ -523,11 +503,7 @@ export default function MetasFinanceiras() {
       moneyToNumber(amountValue);
 
     if (parsedAmount <= 0) {
-      Alert.alert(
-        'Valor obrigatório',
-        'Informe um valor maior que zero.'
-      );
-
+      setAmountSubmitted(true);
       return;
     }
 
@@ -549,13 +525,14 @@ export default function MetasFinanceiras() {
       await loadGoals();
 
       closeAmountModal();
+      feedback.success('Progresso atualizado');
     } catch (error) {
       console.error(
         'Erro ao atualizar valor da meta:',
         error
       );
 
-      Alert.alert(
+      feedback.error(
         'Erro',
         'Não foi possível atualizar o valor da meta.'
       );
@@ -567,7 +544,7 @@ export default function MetasFinanceiras() {
   const handleCompleteGoal = (
     goal: FinancialGoal
   ) => {
-    Alert.alert(
+    feedback.confirm(
       'Concluir meta',
       'Deseja marcar esta meta como concluída?',
       [
@@ -581,8 +558,9 @@ export default function MetasFinanceiras() {
             try {
               await goalService.complete(goal);
               await loadGoals();
+              feedback.success('Meta concluída');
             } catch (error) {
-              Alert.alert(
+              feedback.error(
                 'Erro',
                 'Não foi possível concluir a meta.'
               );
@@ -596,7 +574,7 @@ export default function MetasFinanceiras() {
   const handleReopenGoal = (
     goal: FinancialGoal
   ) => {
-    Alert.alert(
+    feedback.confirm(
       'Reabrir meta',
       'Deseja reabrir esta meta para continuar acompanhando?',
       [
@@ -610,8 +588,9 @@ export default function MetasFinanceiras() {
             try {
               await goalService.reopen(goal);
               await loadGoals();
+              feedback.success('Meta reaberta');
             } catch (error) {
-              Alert.alert(
+              feedback.error(
                 'Erro',
                 'Não foi possível reabrir a meta.'
               );
@@ -629,7 +608,7 @@ export default function MetasFinanceiras() {
       return;
     }
 
-    Alert.alert(
+    feedback.confirm(
       'Excluir meta',
       'Deseja excluir esta meta financeira? Essa ação não apaga lançamentos ou relatórios.',
       [
@@ -644,8 +623,9 @@ export default function MetasFinanceiras() {
             try {
               await goalService.remove(goal.id!);
               await loadGoals();
+              feedback.success('Meta excluída');
             } catch (error) {
-              Alert.alert(
+              feedback.error(
                 'Erro',
                 'Não foi possível excluir a meta.'
               );
@@ -737,6 +717,7 @@ export default function MetasFinanceiras() {
       <GoalFormModal
         visible={formVisible}
         form={form}
+        submitted={formSubmitted}
         editingGoal={editingGoal}
         saving={saving}
         onClose={closeFormModal}
@@ -747,6 +728,7 @@ export default function MetasFinanceiras() {
       <GoalAmountModal
         visible={amountVisible}
         amountValue={amountValue}
+        submitted={amountSubmitted}
         amountMode={amountMode}
         selectedGoal={selectedGoal}
         saving={saving}
@@ -1090,6 +1072,7 @@ const GoalCard = ({
 const GoalFormModal = ({
   visible,
   form,
+  submitted,
   editingGoal,
   saving,
   onClose,
@@ -1098,6 +1081,7 @@ const GoalFormModal = ({
 }: {
   visible: boolean;
   form: GoalFormState;
+  submitted: boolean;
   editingGoal: FinancialGoal | null;
   saving: boolean;
   onClose: () => void;
@@ -1164,6 +1148,7 @@ const GoalFormModal = ({
             placeholder="Ex.: Notebook novo"
             placeholderTextColor="#A0AEC0"
           />
+          <FieldError message={submitted && !form.title.trim() ? 'Informe um nome para a meta financeira.' : undefined} />
 
           <Text style={styles.inputLabel}>
             Descrição
@@ -1202,6 +1187,8 @@ const GoalFormModal = ({
                 placeholder="0,00"
                 placeholderTextColor="#A0AEC0"
               />
+              <FieldError message={submitted && moneyToNumber(form.targetAmount) <= 0
+                ? 'Informe um valor-alvo maior que zero para a meta.' : undefined} />
             </View>
 
             <View style={styles.formColumn}>
@@ -1359,6 +1346,7 @@ const GoalFormModal = ({
 const GoalAmountModal = ({
   visible,
   amountValue,
+  submitted,
   amountMode,
   selectedGoal,
   saving,
@@ -1369,6 +1357,7 @@ const GoalAmountModal = ({
 }: {
   visible: boolean;
   amountValue: string;
+  submitted: boolean;
   amountMode: 'add' | 'replace';
   selectedGoal: FinancialGoal | null;
   saving: boolean;
@@ -1461,6 +1450,7 @@ const GoalAmountModal = ({
           placeholder="0,00"
           placeholderTextColor="#A0AEC0"
         />
+        <FieldError message={submitted && moneyToNumber(amountValue) <= 0 ? 'Informe um valor maior que zero.' : undefined} />
 
         <View style={styles.amountModalActions}>
           <TouchableOpacity

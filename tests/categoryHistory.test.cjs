@@ -1,11 +1,12 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { loadTypeScript } = require('./helpers/receiptTestRuntime.cjs');
-const { category, expense, financialHistoryRuntime, financialRules } = require('./helpers/financialHistoryRuntime.cjs');
+const { category, expense, financialHistoryRuntime, financialRules, periods } = require('./helpers/financialHistoryRuntime.cjs');
 
 const { createCategoryResolver } = financialRules;
 const { categoryAnalysisService } = loadTypeScript('src/services/categoryAnalysisService.ts', {
   '../constants/financialRules': financialRules,
+  './periodService': periods,
   './financialEducationService': loadTypeScript('src/services/financialEducationService.ts', {
     '../constants/financialRules': financialRules
   })

@@ -4,7 +4,7 @@ O **FinanceIQ** é um aplicativo de controle financeiro pessoal desenvolvido com
 
 O aplicativo usa React Native, Expo e TypeScript. Firebase Authentication identifica as contas e Cloud Firestore persiste os dados financeiros. A API própria, em Node.js, Express e TypeScript, atende indicadores, Open Finance Mock e análise fiscal. A análise fiscal real está implementada para **desenvolvimento local supervisionado**, com revisão humana e salvamento manual; não constitui infraestrutura de produção pronta.
 
-> **Estado documentado:** auditoria de 07/11/2026 sobre o working tree da branch `docs/atualizacao-readme-tcc`, HEAD `c964968f39128a3119967509bc833408e3d23703` (14/10/2026), incluindo alterações funcionais locais preexistentes ainda sem commit. Nesta auditoria, somente este README foi editado. Os testes executados usam dados sintéticos, Firebase substituído e clientes OpenAI falsos. As evidências reais de PDF e câmera foram informadas pelo responsável, sem repetição nesta tarefa.
+> A entrega pós-banca reúne integridade histórica, isolamento no Firestore, classificação **No limite**, datas dos lançamentos e feedback compartilhado. Os resultados e os limites da homologação manual estão na [documentação pós-banca](docs/pos-banca.md).
 
 ## Sumário
 
@@ -86,7 +86,7 @@ flowchart TD
     SAVE --> DOMAIN
 ```
 
-O aplicativo acessa Authentication e Firestore diretamente pelo SDK Firebase. As operações financeiras comuns não passam pelo Express. Consultas usam o UID da sessão; essa separação lógica não substitui regras de segurança do Firestore.
+O aplicativo acessa Authentication e Firestore diretamente pelo SDK Firebase. As operações financeiras comuns não passam pelo Express. As consultas usam o UID da sessão e as [regras do Firestore](firestore.rules) isolam os dados no servidor.
 
 No backend, [app.ts](financeiq-api/src/app.ts) registra as rotas e permite injeção de dependências para testes; [server.ts](financeiq-api/src/server.ts) inicia a API convencional. A entrada operacional [receiptLocalServer.ts](financeiq-api/src/receiptLocalServer.ts) carrega configuração externa e inicia o perfil fiscal em loopback. O piloto histórico possui entrada e trava próprias.
 
@@ -173,7 +173,7 @@ Dashboard → Metas em destaque → Metas Financeiras
 Perfil → Open Finance → Detalhes da Conta
 ```
 
-Os ajustes locais preexistentes em `AppNavigator`, `Login`, `Perfil` e `userActionService` coordenam o término do cadastro antes de montar rotas autenticadas, retiram rotas protegidas no logout e usam confirmação Web (`window.confirm`) ou diálogos nativos. Evitam repetição de logout e interferência de leitura atrasada do onboarding. Estão no working tree, ainda sem commit; esta tarefa documental não os implementou.
+O logout em Perfil usa o diálogo compartilhado do aplicativo para confirmar a ação. Após o `signOut`, a navegação volta para Login.
 
 [App.tsx](App.tsx) contém lógica de encerramento após **cinco minutos de inatividade**, renovada por interações capturadas e mudanças de navegação. É controle do cliente, não política de expiração imposta pelo servidor, e não recebeu validação manual multiplataforma nesta auditoria. O arquivo também trata o botão voltar Android: navega para Início e, nessa tela, solicita confirmação para sair.
 
@@ -191,19 +191,19 @@ O salário inicial não é replicado automaticamente para todos os meses: os fix
 
 Para cada usuário e mês, o serviço garante quatro fixos inicialmente em zero: **Salário Mensal** (entrada), **Moradia**, **Transporte** e **Alimentação** (saídas). Não são agendamentos bancários nem cópias de valores anteriores. A identificação usa `is_fixed` e os quatro nomes legados.
 
-Na interface, fixos não exibem exclusão. A edição permite **Adicionar** ao valor existente ou **Substituir** o total: R$ 30,00 mais R$ 20,00 resulta em R$ 50,00; substituir resulta em R$ 20,00. A proteção de exclusão pertence à interface: `transactionService.remove(id)` não verifica `is_fixed` por conta própria.
+Na interface, fixos não exibem exclusão. A edição permite **Adicionar** ao valor existente ou **Substituir** o total. R$ 30,00 mais R$ 20,00 resulta em R$ 50,00. Substituir resulta em R$ 20,00. As regras do Firestore também impedem a exclusão dos fixos manuais.
 
-O fluxo **+ → Novo Lançamento → descrição, valor, tipo e categoria → Salvar** cria um personalizado. Exige descrição no cadastro, valor maior que zero, usuário autenticado e categoria existente, ativa e compatível com o tipo. Há máscara monetária brasileira e proteção contra repetição durante o salvamento.
+O fluxo **+ → Novo Lançamento → descrição, valor, data, tipo e categoria → Salvar** cria um personalizado. Exige descrição no cadastro, valor maior que zero, data válida, usuário autenticado e categoria existente, ativa e compatível com o tipo. Há máscara monetária brasileira e proteção contra repetição durante o salvamento. O snackbar aparece na parte inferior após a gravação e informa a data efetiva do lançamento.
 
 A edição de personalizados exposta pela tela altera **valor e categoria**. Descrição e tipo não ficam disponíveis para edição, nem há seletor de data/competência nesse formulário. O serviço aceita outros campos, mas isso não significa que a tela disponibilize essas operações. Corrige-se assim o README antigo, que atribuía à interface edição de descrição e período.
 
-Personalizados podem ser excluídos após confirmação. Os ajustes locais preexistentes tornam essa confirmação compatível com Web, bloqueiam repetições durante a exclusão e evitam aplicar recarga antiga à sessão atual. A importação fiscal aparece somente para **novos lançamentos**.
+Personalizados podem ser excluídos após confirmação no diálogo compartilhado. A importação fiscal aparece somente para **novos lançamentos**.
 
 ### Controle mensal, datas e consultas
 
 [periodService.ts](src/services/periodService.ts) representa competências em `period_month` (`AAAA-MM`), calcula início/fim do mês, rótulos e deslocamentos. `date` representa a data associada ao lançamento, sem substituir a competência explícita.
 
-`transactionService.listAll(uid)` garante fixos e retorna **o mês atual**. `listByPeriod(uid, periodo)` consulta documentos do usuário ordenados por `date` e filtra o mês **em memória**. Na ausência de competência em dados antigos, deriva por `original_date`, depois `date`, ou usa o mês atual se não houver data aproveitável. Fixos usam o primeiro dia do período; novos manuais usam a data corrente quando nenhuma data é fornecida ao serviço.
+`transactionService.listAll(uid)` garante fixos e retorna **o mês atual**. `listByPeriod(uid, periodo)` consulta documentos do usuário ordenados por `date` e filtra o mês **em memória**. Na ausência de competência em dados antigos, deriva por `original_date`, depois `date`, ou mantém o fallback para o mês atual se não houver data aproveitável. A lista exibe `DD/MM/AAAA` somente quando há um dia válido em `original_date` ou `date`. Fixos usam o primeiro dia do período, e os lançamentos preenchidos via importação fiscal usam a data confirmada no formulário. Datas de criação e importação não aparecem como datas do lançamento.
 
 O seletor mensal está em **Relatórios**, com retorno ao mês atual e sem avanço além dele. Dashboard, Categorias e Lançamentos concentram-se no mês corrente. Não há filtro arbitrário por intervalo de dias na interface auditada.
 
@@ -225,9 +225,9 @@ O seletor mensal está em **Relatórios**, com retorno ao mês atual e sem avan�
 
 São constantes de inicialização ajustáveis, não recomendações calculadas a partir da renda. `categoryService.listAll` pode criar padrões ausentes antes de consultar as categorias ativas.
 
-[Categorias.tsx](src/screens/Categorias.tsx) mostra análise das categorias **de saída** ativas. Permite criar personalizada com **nome e limite mensal**, editar limite, consultar detalhes/movimentações e excluir personalizadas. Na criação pela tela, ícone `tag`, cor `#1B365D` e tipo `outcome` são definidos pelo código. O modelo/serviço aceita ícone, cor e tipo, mas a interface não oferece esses seletores. Padrões não podem ser excluídos pela tela. Excluir categoria personalizada não apaga transações, que guardam o nome como texto.
+[Categorias.tsx](src/screens/Categorias.tsx) mostra a análise das categorias **de saída** ativas. Permite criar personalizadas com **nome e limite mensal**, editar o limite, consultar detalhes e movimentações e arquivar personalizadas. Padrões não podem ser arquivados. Ao arquivar, a categoria deixa as opções de novos lançamentos e permanece no histórico.
 
-O cadastro verifica duplicidade por usuário normalizando caixa e espaços nas extremidades. A associação das análises usa nomes normalizados e alguns aliases legados, como Geral/Outros. `Transaction` não possui relacionamento por ID de categoria.
+O cadastro verifica duplicidade por usuário normalizando caixa e espaços. A associação das análises prioriza `category_id`, preserva nome, cor e ícone do lançamento, e usa nomes normalizados e aliases nos legados sem vínculo explícito quando há um único candidato compatível.
 
 [categoryAnalysisService.ts](src/services/categoryAnalysisService.ts) calcula gasto, restante, percentual bruto, barra limitada a 100%, transações vinculadas e mensagens. [financialRules.ts](src/constants/financialRules.ts) estabelece:
 
@@ -236,10 +236,11 @@ O cadastro verifica duplicidade por usuário normalizando caixa e espaços nas e
 | Limite menor ou igual a zero | `sem_limite` |
 | Uso abaixo de 60% | `controlado` |
 | Uso de 60% até menos de 85% | `atencao` |
-| Uso de 85% até 100%, inclusive | `proximo_limite` |
+| Uso de 85% até menos de 100% | `proximo_limite` |
+| Consumo exatamente igual ao limite positivo | `no_limite` |
 | Uso acima de 100% | `excedido` |
 
-A igualdade a 100% é limite atingido; o código considera excedido somente **acima de 100%**. A análise educativa usa tolerância de R$ 0,01 para equilíbrio.
+A igualdade e o excesso usam a diferença monetária calculada em centavos. O percentual arredondado serve para exibição. A orientação educativa distingue o limite atingido do excesso sem tratar R$ 0,01 como tolerância.
 
 [categorySuggestionService.ts](src/services/categorySuggestionService.ts) e [categoryKeywords.ts](src/constants/categoryKeywords.ts) sugerem somente categorias existentes, ativas e compatíveis com o tipo. Normalizam acentos, caixa e pontuação, comparam palavras completas/expressões e preservam ambiguidades. Protegem contra falsos positivos como interpretar `99,90` como transporte por aplicativo.
 
@@ -259,7 +260,7 @@ Saldo disponível do mês = entradas do mês − saídas do mês
 
 O saldo não é consolidado bancário nem incorpora automaticamente meses anteriores. Somente transações persistidas no período entram no cálculo. Saldos simulados autorizados não são somados diretamente à Dashboard.
 
-O **Panorama do mês** reutiliza `reportAnalysisService`: gasto acumulado, soma dos limites de saída, restante/excesso, percentual usado, maior categoria e status visual. Inclui Dentro do planejado, Mês em atenção, Perto do limite, Acima do planejado e Sem despesas. O card de metas mostra até duas em destaque e abre a tela completa, sem criar outra aba.
+O **Panorama do mês** reutiliza `reportAnalysisService`. Apresenta gasto acumulado, soma dos limites de saída, restante ou excesso, percentual usado, maior categoria e status visual. As faixas abaixo do limite global começam em 50% e 75% para acompanhamento e proximidade. A igualdade positiva exibe **No limite**. Os alertas das categorias são independentes da classificação global. O card de metas mostra até duas em destaque e abre a tela completa.
 
 ### Metas financeiras e Assistente FinanceIQ
 
@@ -273,7 +274,7 @@ Concluir define acumulado igual ao alvo. Reabrir grava `is_completed=false`, mas
 
 [Relatorios.tsx](src/screens/Relatorios.tsx) consulta meses e usa [reportAnalysisService.ts](src/services/reportAnalysisService.ts) para entradas, saídas, saldo, limites planejados, restante, contagens, maior categoria, distribuição de gastos e proporção entradas/saídas. Destaca até cinco categorias. Mensagens distinguem mês em andamento e período encerrado. O serviço de análise recebe transações já filtradas pelo chamador.
 
-Os relatórios usam limites **atuais** das categorias, sem snapshot mensal: alterar um limite pode mudar a interpretação de um mês antigo.
+Dashboard, Relatórios e PDF usam os limites com vigência na competência consultada. Alterar o limite do mês atual preserva os valores anteriores. Quando falta histórico comprovado, o orçamento global fica indisponível e os totais financeiros continuam disponíveis. As cinco categorias em destaque não restringem os cálculos dos totais.
 
 [reportPdfService.ts](src/services/reportPdfService.ts) gera HTML com escape de conteúdo e usa Expo Print. O PDF contém identificação do FinanceIQ, período, resumo, entradas/saídas, categorias, insights e detalhes. No Android solicita pasta pelo **Storage Access Framework** e grava base64; recusar retorna cancelamento. Outras plataformas seguem o diretório de documentos quando suportado. Não existe download Web específico nem comprovação de exportação Web/iOS nesta auditoria. Exportar relatório é um fluxo distinto de importar nota fiscal.
 
@@ -284,8 +285,8 @@ Os relatórios usam limites **atuais** das categorias, sem snapshot mensal: alte
 | Coleção/documento | Identificação e campos principais | Serviço em `src/database` |
 | --- | --- | --- |
 | `users/{uid}` | ID igual ao UID; `risk_profile`; salvo com merge. | [userProfileService.ts](src/database/userProfileService.ts) |
-| `transactions/{id}` | `user_id`, `description`, `amount`, `type`, `category`, `is_fixed`, `source`, `date`, `period_month`, `created_at`, `updated_at`. | [transactionService.ts](src/database/transactionService.ts) |
-| `categories/{id}` | `user_id`, `name`, `icon`, `color`, `monthly_limit`, `type`, `description`, `is_default`, `is_active`, timestamps. | [categoryService.ts](src/database/categoryService.ts) |
+| `transactions/{id}` | `user_id`, `description`, `amount`, `type`, `category`, `category_id`, `category_snapshot`, `is_fixed`, `source`, `date`, `period_month`, `created_at`, `updated_at`. | [transactionService.ts](src/database/transactionService.ts) |
+| `categories/{id}` | `user_id`, nome, ícone, cor, tipo, `monthly_limit`, `monthly_limits`, `created_period_month`, `archived_period_month`, `previous_names`, flags e timestamps. | [categoryService.ts](src/database/categoryService.ts) |
 | `goals/{id}` | `user_id`, `title`, `description`, `target_amount`, `current_amount`, `monthly_contribution`, `deadline`, `icon`, `color`, `is_completed`, timestamps. | [goalService.ts](src/database/goalService.ts) |
 | `open_finance_consents/{uid}_{bankId}` | `user_id`, `bank_id`, `bank_name`, `account_id`, `account_type`, `connected`, `permissions`, `last_sync`, timestamps. | [openFinanceConsentService.ts](src/database/openFinanceConsentService.ts) |
 
@@ -295,13 +296,13 @@ Regras relevantes:
 
 - Valores persistidos são `number` em **reais**. A extração fiscal intermediária usa **centavos inteiros**, convertidos após validação. Máscaras monetárias são apresentação.
 - `date` e prazos usam Timestamp nos serviços; criação/atualização/importação usam `serverTimestamp` nos respectivos fluxos. `period_month` é string; datas originais importadas podem ser `AAAA-MM-DD`.
-- Consultas filtram por `user_id`; perfil usa ID igual ao UID. Vários métodos de atualização/exclusão recebem apenas ID de documento. Seus handlers não demonstram autorização no servidor Firestore.
+- Consultas filtram por `user_id` e o perfil usa ID igual ao UID. As regras validam a propriedade no servidor e bloqueiam transferências entre contas.
 - `transactionService.listAll` e `categoryService.listAll` **podem escrever**, criando padrões ausentes. Abrir telas não é necessariamente somente leitura. Não usar esses serviços com conta real para uma auditoria sem gravações.
 - Não há recorrência automática de valores, movimentação de dinheiro pelas metas ou persistência financeira no backend fiscal.
 - A deduplicação consulta `user_id + external_id` antes de inserir. É controle sequencial da aplicação, sem restrição única/transação atômica que garanta unicidade sob importações concorrentes.
-- Excluir categoria não apaga transações; o histórico conserva o nome textual, podendo perder limite/metadados da categoria removida.
+- Arquivar categoria preserva lançamentos, vínculos e limites históricos. Categorias arquivadas não aceitam novos vínculos.
 
-A consulta por usuário ordenada por `date desc` pode exigir índice composto `user_id` crescente + `date` decrescente. Não foram encontrados arquivos versionados de regras/índices do Firestore. **Regras implantadas, índices efetivos e isolamento entre contas no servidor não foram auditados.** Este README não recomenda regras permissivas como configuração de desenvolvimento.
+A consulta por usuário ordenada por `date desc` pode exigir índice composto `user_id` crescente + `date` decrescente. O [arquivo de regras](firestore.rules) foi validado no emulador oficial, publicado no Firebase de testes e conferido no Console. A homologação entre contas no Android foi concluída pelo responsável. Veja os limites dessa evidência e o procedimento isolado em [Homologação pós-banca](docs/pos-banca.md).
 
 [initializeDatabase.ts](src/database/initializeDatabase.ts) contém tabelas SQLite legadas `transactions` e `user_profile`, sem chamada encontrada no fluxo ativo. AsyncStorage controla onboarding, não é a persistência financeira principal. Não há camada própria de sincronização offline demonstrada por esses arquivos.
 
@@ -505,7 +506,7 @@ npm ci
 Set-Location ..
 ```
 
-São instruções para instalação pelo desenvolvedor; **não executadas nesta auditoria**. Configure o projeto cliente em `firebaseConfig.ts`, sem credenciais administrativas no aplicativo. Confirme regras/índices no ambiente administrado pelo responsável: não estão versionados nesta cópia.
+Configure o projeto cliente em `firebaseConfig.ts`, sem credenciais administrativas no aplicativo. Use [firestore.rules](firestore.rules) como referência das permissões e confira os índices no ambiente administrado pelo responsável.
 
 ### Expo convencional e API convencional
 
@@ -627,8 +628,10 @@ Suítes em [tests](tests). Não há script `npm test`: usa-se runner Node direta
 | `categorySuggestionService.test.cjs` | Palavras/expressões, marcas, acentos, conflitos, preços, confirmação de personalizadas e tipo. |
 | `openFinanceTransactionCounts.test.cjs` | Importados/ignorados, duplicidade, consultas e payload com Firestore falso. |
 | `receiptAcquisitionService.test.cjs`, `receiptMockService.test.cjs` | Aquisição, permissão, cancelamento, limpeza com bibliotecas falsas, metadados e mock. |
-| `receiptFormService.test.cjs`, `receiptIntegration.test.cjs` | Patches, categorias, escolha manual, campos/sessões antigas, Salvar e persistência falsa; ações de exclusão locais. |
-| `webUserActions.test.cjs` | Logout Web/nativo simulado, cancelamento/falha/repetição, rotas protegidas, onboarding atrasado, login/cadastro com Auth falso. |
+| `receiptFormService.test.cjs`, `receiptIntegration.test.cjs` | Patches fiscais, escolha manual, sessões antigas, salvamento, confirmação e data efetiva na lista. |
+| `feedback.test.cjs` | Fila de diálogos, cancelamento, snackbar único, teclado e tempo de leitura acessível. |
+| `categoryHistory.test.cjs`, `budgetHistory.test.cjs`, `monthlyBudget.test.cjs` | Arquivamento, vínculos, vigência de limites, precisão em centavos, orçamento global e indicação de status no PDF. |
+| `firestore-rules/authorization.test.cjs` | Isolamento entre contas, regras de acesso e operações legítimas com dados sintéticos no emulador oficial. |
 | `receiptExtractionValidation.test.cjs`, `receiptAnalysisMetadata.test.cjs` | Schema/semântica, centavos/data, classificação e origem. |
 | `receiptAuth.test.cjs` | Bearer, UID/allowlist, revogação/erros do SDK falso e rotas antigas; Axios de indicadores falso. |
 | `receiptUpload.test.cjs`, `receiptDocumentLifecycle.test.cjs` | Multipart/parsers reais, limites, worker, memória, timeout/cancelamento e reserva. |
@@ -639,7 +642,7 @@ Suítes em [tests](tests). Não há script `npm test`: usa-se runner Node direta
 
 Nos testes, `isSimulated=false` pode representar contrato real exercitado com OpenAI **falso**. Não significa chamada paga ou token validado externamente. Fixtures temporárias não são documentos nem marcadores operacionais reais.
 
-A cobertura se concentra no módulo fiscal e sugestões. Não foram identificadas suítes dedicadas completas de CRUD real de perfil/categorias/metas, relatórios/PDF, regras implantadas, temporizador ou interface em todos os dispositivos. Não foi medido percentual de cobertura; 519 aprovações não equivalem à validação integral do sistema.
+A suíte funcional cobre fluxos financeiros e fiscais com serviços controlados. A suíte de autorização exercita as regras em um emulador real e isolado. A cobertura percentual e a interface em todas as plataformas não foram medidas.
 
 ### Comandos de verificação
 
@@ -651,7 +654,8 @@ node --test --test-concurrency=1 --test-reporter=tap tests/*.test.cjs
 
 # Subconjuntos úteis:
 node --test tests/categorySuggestionService.test.cjs tests/openFinanceTransactionCounts.test.cjs
-node --test tests/receiptFormService.test.cjs tests/receiptIntegration.test.cjs tests/webUserActions.test.cjs
+node --test tests/receiptFormService.test.cjs tests/receiptIntegration.test.cjs
+node --test tests/categoryHistory.test.cjs tests/budgetHistory.test.cjs tests/monthlyBudget.test.cjs
 node --test tests/receiptFrontendBackend.test.cjs tests/receiptFrontendHttp.test.cjs tests/receiptLocal.test.cjs
 
 # Tipagem sem build:
@@ -667,12 +671,9 @@ Antes da execução nesta auditoria, foram inspecionados os testes: usam depend�
 
 | Evidência | Resultado e alcance |
 | --- | --- |
-| Histórico informado pelo responsável | **519 aprovados** em verificação anterior; preservado como histórico, sem inferir a suíte atual a partir dele. |
-| Execução desta auditoria, 07/11/2026 | **5519 testes aprovados, sem falhas, cancelamentos ou testes ignorados**, em aproximadamente 52,8 s, concorrência 1 por arquivo. Inclui testes locais preexistentes sem commit. |
-| TypeScript nesta auditoria | Frontend/backend aprovados com `--noEmit`, sem diagnósticos. |
-| Integridade documental | Caminhos/âncoras, scripts, preservação histórica e `git diff --check` conferidos; arquivos preexistentes comparados por SHA-256. |
-| Evidências manuais | PDF com persistência e câmera Galaxy S20+ com reconhecimento parcial, conforme relato do responsável; não repetidos. |
-| Documentos de etapas | Totais antigos como 477, 492 e 499 e registros de builds pertencem àquelas entregas; não executados agora. |
+| Linha de base pós-banca | 536 testes funcionais e 15 testes de autorização no emulador oficial. |
+| Validação final | 546 testes funcionais aprovados. A última execução no emulador oficial teve 15 testes de autorização aprovados. TypeScript do aplicativo e da API aprovado. |
+| Homologação manual | Correções, classificação **No limite**, datas nos cenários aplicáveis e feedback compartilhado validados no Android. Cancelamento do novo diálogo de arquivamento e TalkBack ficaram sem confirmação manual. |
 
 Não foram executados builds/exportações Expo, chamadas públicas de indicadores, autenticação remota, consultas/gravações Firebase ou análise OpenAI real nesta tarefa.
 
@@ -684,12 +685,12 @@ Análise real e simulação backend são bloqueadas em builds de produção do a
 
 Limitações verificadas:
 
-- **Firestore:** regras/índices implantados ausentes do repositório; filtros cliente não comprovam isolamento no servidor. Ambiente remoto não auditado.
-- **Finanças/histórico:** `number` em reais, filtro mensal em memória, sem snapshot de orçamento ou herança de salário. Listagens podem criar padrões. Proteções de fixos/padrões na interface não são autorização do banco.
+- **Firestore:** regras homologadas no ambiente de testes. Índices efetivos dependem do projeto de destino. Documentos sem proprietário válido ficam inacessíveis pelo cliente.
+- **Finanças/histórico:** `number` em reais, comparação de limites em centavos, filtro mensal em memória e histórico por competência. Salários fixos começam em zero a cada mês. Listagens podem criar padrões.
 - **Open Finance:** integralmente simulado, deduplicação sem unicidade atômica e inconsistência `accountId`/`bank_name` na desconexão. Sem banco ou consentimento regulatório real.
 - **Metas:** reabertura pode continuar concluída se acumulado atingiu alvo; sem transferência real de aportes.
 - **Indicadores:** fallback fixo com data de consulta não significa cotação atualizada. Qualidade/disponibilidade externa não verificadas nesta auditoria.
-- **Interface:** recuperação de senha, edição avançada de perfil, tema e notificações não implementados. Diálogos Web legados e PDF fora de Android exigem validação específica; ajustes Web locais não comprovam correção de todos os `Alert.alert`.
+- **Interface:** recuperação de senha, edição avançada de perfil, tema e notificações não implementados. A validação visual do feedback compartilhado e do PDF depende da plataforma.
 - **Fiscal:** categorias não consultadas no backend, datas informativas e campos incertos ausentes. Cancelar não garante interrupção remota/estorno. Schema/semântica não medem precisão/autenticidade.
 - **Operação:** limites não distribuídos, sem teto monetário garantido ou retenção zero. Não há comprovação de serviço HTTPS público, operação contínua, política de retenção de produção ou publicação em lojas.
 
@@ -699,21 +700,7 @@ Eventual produção depende de decisões e trabalho específicos: regras Firesto
 
 ### Estado técnico auditado
 
-A base commitada é o merge fiscal `c964968`, de 14/10/2026. A branch documental começou nesse commit. O estado inicial possuía **cinco modificados e dois não rastreados**, de trabalho funcional anterior:
-
-```text
-M  src/AppNavigator.tsx
-M  src/pages/Login.tsx
-M  src/screens/Lancamentos.tsx
-M  src/screens/Perfil.tsx
-M  tests/receiptIntegration.test.cjs
-?? src/services/userActionService.ts
-?? tests/webUserActions.test.cjs
-```
-
-Esta tarefa apenas acrescenta `README.md` aos modificados. Os sete arquivos foram preservados byte a byte, sem incluí-los em commit/entrega documental. Uma cópia limpa do HEAD não representa todos os ajustes/testes identificados como locais neste README.
-
-Estão implementados os módulos históricos, indicadores/mock bancário e fluxo fiscal com revisão. Os testes offline passaram, com limitações documentadas e validação manual relatada concentrada no fiscal de desenvolvimento. Implementado não significa pronto para produção ou validado manualmente em todas as plataformas.
+O commit `2bb519c` é a referência anterior à consolidação pós-banca. A entrega inclui seleção e exibição de datas, regras homologadas, testes isolados de autorização e os componentes compartilhados de feedback.
 
 ### Matriz de preservação histórica
 
@@ -721,26 +708,26 @@ O histórico de `README.md` foi consultado somente por leitura. **`cca94f5` (15/
 
 | Funcionalidade anterior | Situação no código atual | Seção neste README | Observações |
 | --- | --- | --- | --- |
-| Cadastro, login e logout | Mantidos com ajustes locais | Autenticação, onboarding e sessão | Firebase; Web/navegação ainda sem commit. Recuperação de senha continua proposta não implementada. |
+| Cadastro, login e logout | Mantidos | Autenticação, onboarding e sessão | Firebase Authentication. Recuperação de senha ainda não implementada. |
 | Onboarding | Mantido | Autenticação, onboarding e sessão | AsyncStorage por dispositivo e sessão Firebase. |
 | Perfil e salário | Mantidos, alcance corrigido | Perfil financeiro e salário | Perfil em users; salário como fixo do mês; sem editor avançado. |
 | Entradas/saídas e fixos | Mantidos | Lançamentos fixos e personalizados | Quatro fixos mensais; zero inicial; adicionar/substituir. |
 | CRUD de personalizados | Mantido, descrição corrigida | Lançamentos fixos e personalizados | Tela edita valor/categoria, sem descrição/período editáveis. |
 | Competência e consultas | Mantidas | Controle mensal, datas e consultas | Mês corrente e seletor nos relatórios. |
-| Categorias padrão/personalizadas | Mantidas, alcance corrigido | Categorias, limites e sugestões | Tela pede nome/limite; não oferece ícone/cor/tipo. Excluir conserva transações. |
-| Limites e status | Mantidos, fronteira corrigida | Categorias, limites e sugestões | Excedido somente acima de 100%. |
+| Categorias padrão/personalizadas | Mantidas com arquivamento | Categorias, limites e sugestões | Arquivar conserva transações e vínculos históricos. |
+| Limites e status | Mantidos com vigência mensal | Categorias, limites e sugestões | No limite na igualdade monetária e Excedido acima dela. |
 | Sugestão automática | Mantida e alterada desde o README antigo | Categorias, limites e sugestões | Palavras completas, ambiguidades e confirmação de personalizadas. |
 | Educação financeira | Mantida | Educação financeira e projeções | Regras e 6/12/24 meses, sem OpenAI. |
 | Dashboard, saldo e histórico | Mantidos | Dashboard e panorama do mês | Saldo mensal, oito recentes e atualização por foco. |
-| Panorama do mês | Mantido | Dashboard e panorama do mês | Análise de relatórios com limites atuais. |
+| Panorama do mês | Mantido | Dashboard e panorama do mês | Análise com limites vigentes na competência e status global independente. |
 | Metas e assistente | Mantidos com limitação | Metas financeiras e Assistente FinanceIQ | CRUD, progresso e projeções; reabertura depende do acumulado. |
 | Relatórios/filtros mensais | Mantidos | Relatórios mensais e exportação em PDF | Distribuição e cinco categorias em destaque. |
-| Exportação PDF | Mantida; validação parcial | Relatórios mensais e exportação em PDF | Print/SAF Android; Web/iOS não comprovados nesta auditoria. |
+| Exportação PDF | Homologada no Android | Relatórios mensais e exportação em PDF | Geração, salvamento, abertura, conteúdo e cancelamento pelo seletor nativo. |
 | Indicadores | Mantidos, descrição corrigida | Indicadores econômicos | Consulta externa com fallback fixo e data de consulta. |
 | Open Finance e detalhes | Mantidos como simulação | Open Finance Mock | Instituições, permissões e saldos fictícios. |
 | Consentimentos/importação/deduplicação | Mantidos | Open Finance Mock; Firebase e modelo de dados | Gravação cliente, duplicidade sequencial, datas originais. |
 | Desconexão e remoção de importados | Fluxo presente, inconsistente | Open Finance Mock | ID da conta comparado ao nome do banco; remoção integral não validada. |
-| Persistência em nuvem | Mantida | Firebase e modelo de dados | UID no cliente; regras remotas não confirmadas. |
+| Persistência em nuvem | Mantida | Firebase e modelo de dados | Isolamento por UID aplicado pelas regras e homologado no Firebase de testes. |
 | SQLite legado | Fora do fluxo ativo | Firebase e modelo de dados | Arquivo/dependência preservados; nenhuma chamada encontrada. |
 
 Não foi confirmada remoção dos módulos financeiros históricos. Algumas capacidades antigas eram mais amplas que os controles reais da tela ou propostas; foram corrigidas/identificadas sem desaparecer silenciosamente do contexto.
@@ -764,9 +751,9 @@ Este README apoia problema/objetivos, tecnologias, arquitetura, serviços de dom
 | Desenvolvimento | Expo/React Native, navegação, domínio, Firebase direto e Express com cadeia fiscal protegida. | `App.tsx`, `src/AppNavigator.tsx`, `src/database`, `src/services`, `financeiq-api/src/app.ts` e middlewares. |
 | Persistência | Coleções, UID, competência, reais, importação mock e salvamento fiscal manual. | `src/database`, `receiptFormService.ts` e handler Salvar de `Lancamentos.tsx`. |
 | Integração inteligente | Responses API, JSON Schema, classificação, campos seguros e revisão. | Backend: `receiptFiscalPrompt.ts`, `receiptOpenAIAdapter.ts`, `receiptExtractionValidation.ts`; componente fiscal no cliente. |
-| Resultados automatizados | 519 aprovados nesta auditoria e TypeScript aprovado; históricos separados. | Seção de resultados e `tests/*.test.cjs`; sem percentual de cobertura medido. |
+| Resultados automatizados | Suíte funcional, emulador de regras e validação TypeScript. | Seção de resultados e documentação pós-banca, sem percentual de cobertura medido. |
 | Resultados manuais | PDF com persistência; câmera S20+ com total/data, parcial, 3.523 ms e custo estimado. | Evidências fornecidas pelo responsável neste README; sem documentos/logs privados. |
-| Discussão | Campos incertos, categoria ausente no servidor, fallback, plataformas, operação local e regras remotas não auditadas. | Segurança/limitações e documentos técnicos vinculados. |
+| Discussão | Campos incertos, categoria ausente no backend fiscal, histórico incompleto, plataformas e operação local. | Segurança/limitações e documentos técnicos vinculados. |
 | Trabalhos futuros | Oportunidades identificadas e sugestões históricas sem prioridade aprovada. | Continuidade e oportunidades sem prioridade atribuída. |
 
 Não há base para alegar estudo com usuários, eficácia educativa, precisão percentual de OCR/IA, comparação estatística de modelos, economia de tempo medida, custo médio geral ou escalabilidade. Tempo/custo fotográfico são **uma observação informada**, não benchmark. Não foram inventadas referências bibliográficas; revisão de literatura e citações exigem análise acadêmica própria.
@@ -781,15 +768,15 @@ Projeto desenvolvido para fins acadêmicos e práticos como aplicação de contr
 
 ## Guia de continuidade do projeto
 
-1. **Estado atual:** referência de 07/11/2026, branch `docs/atualizacao-readme-tcc`, base `c964968` e sete arquivos funcionais locais listados acima. Antes de trabalhar, conferir branch/HEAD/working tree e preservar alterações preexistentes. Cópia limpa do commit difere da pasta auditada.
+1. **Estado atual.** A seção Estado atual e preservação histórica descreve a consolidação pós-banca.
 2. **Base preservada:** autenticação/onboarding, perfil/salário, fixos/personalizados, meses, categorias/limites/sugestões, educação, Dashboard/panorama/histórico, metas/assistente, relatórios/PDF, indicadores e Open Finance Mock. Fiscal é evolução desse sistema.
 3. **Arquivos centrais:** `App.tsx`, `src/AppNavigator.tsx`, `src/routes.tsx`, `src/screens`, `src/database` e `src/services`. Para fiscal: `ReceiptImportSection.tsx` → `receiptBackendService.ts` → `receiptBackendResponseService.ts` → `receiptFormService.ts`; no backend, rota/middlewares, schema, adaptador e transporte.
 4. **Arquitetura:** preservar separação UI/domínio/Firebase/API. App acessa Authentication/Firestore; backend fiscal verifica identidade e interpreta, sem salvar lançamentos. Regras locais e mock bancário não são IA generativa ou acesso bancário real.
 5. **Persistência:** reais como number, tipos income/outcome, competência mensal; salário é fixo. Categoria existente/ativa/compatível. Fiscal não altera data/competência/source nem salva automaticamente. Preservar campos ausentes/escolha manual e descartar resultados antigos. Listagens podem criar padrões.
-6. **Segurança:** chave/ADC só no backend externo, nunca em EXPO_PUBLIC/bundle/README/log/chat. Não contornar Bearer, UID, quota, slots ou trava consumida. Regras Firestore precisam de auditoria do ambiente; filtro cliente não comprova autorização remota.
+6. **Segurança.** Mantenha chave e ADC somente no ambiente do backend. Verifique regras do Firestore com o emulador e confirme a versão ativa no projeto de destino após qualquer publicação autorizada.
 7. **Execução/testes:** Expo/API convencionais para uso comum e mock padrão. `receipts:backend`, `receipts:web` e `receipts:android` ativam perfil real local conforme configuração/autorização; Android usa ADB reverse 3002/8081. Expo convencional não exige USB universalmente. Para revisão sem efeitos externos, inspecionar testes novos e usar node:test e ambos tsc --noEmit conforme seção própria.
-8. **Evidências:** 519 testes e tipagem aprovados nesta auditoria offline; totais antigos permanecem históricos. PDF com persistência e fotografia S20+ são relatos manuais do responsável, não repetidos pelo Codex. Não extrapolar precisão ou validação multiplataforma.
+8. **Evidências.** Consulte a documentação pós-banca para os resultados funcionais, a validação de autorização e as limitações da homologação no Android.
 9. **Simulações:** Open Finance integralmente mock; fiscal padrão mock local; backend-simulated envia arquivo sem reconhecer conteúdo financeiro; testes do contrato real usam cliente falso. Indicadores têm fallback. Preferências visuais não são serviços de notificações/tema.
-10. **Limitações:** incompatibilidade na remoção mock, reabertura de metas limitada, orçamento sem snapshot, edição restrita, recuperação de senha ausente, plataformas parcialmente validadas e produção não comprovada. Descrição fiscal ausente merece investigação, sem prioridade presumida.
+10. **Limitações.** A competência fica sem orçamento global quando falta histórico comprovado. Permanecem limitações da desconexão mock, da reabertura de metas, da edição de dados existentes, da recuperação de senha e da validação multiplataforma.
 11. **Investigar sem regressão:** reproduzir com fixtures e dependências falsas; seguir tela → handler → serviço → contrato/teste. Distinguir autenticação/upload/provedor/rejeição/aplicação. Não abrir listagens reais, alterar dados ou consumir quota numa auditoria sem autorização. Revisar diff, caminhos, tipagem e testes adequados, preservando trabalho anterior.
 12. **Artigo:** usar tabela de correspondência para Metodologia, Desenvolvimento, Resultados e Discussão. Separar código, teste offline, relato e hipótese. Analisar o Overleaf separadamente para integrar ao modelo SBC e limite informado, sem inventar metodologia, bibliografia ou resultados.

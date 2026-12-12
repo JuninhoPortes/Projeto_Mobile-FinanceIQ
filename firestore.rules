@@ -1,0 +1,194 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function owns(data) {
+      return signedIn() && data.user_id == request.auth.uid;
+    }
+
+    function keepsOwner() {
+      return owns(resource.data) && owns(request.resource.data);
+    }
+
+    function validMonth(month) {
+      return month is string && month.matches('[0-9]{4}-(0[1-9]|1[0-2])');
+    }
+
+    function reservedSeed(id, marker, suffixPattern) {
+      let parts = id.split(marker);
+      return signedIn() && parts.size() == 2 && parts[0] == request.auth.uid
+        && parts[1].matches(suffixPattern);
+    }
+
+    function defaultCategoryPath(id) {
+      return reservedSeed(id, '__default_',
+        'moradia|alimenta%C3%A7%C3%A3o|transporte|sa%C3%BAde|lazer|educa%C3%A7%C3%A3o|compras|outros|receita');
+    }
+
+    function fixedTransactionPath(id) {
+      return reservedSeed(id, '__fixed_',
+        '[0-9]{4}-(0[1-9]|1[0-2])_(Sal%C3%A1rio%20Mensal|Moradia|Transporte|Alimenta%C3%A7%C3%A3o)');
+    }
+
+    function activeCategory(data) {
+      return data.get('is_active', true) != false;
+    }
+
+    function budgetHistory(data) {
+      return data.get('monthly_limits', null) == null ? {} : data.monthly_limits;
+    }
+
+    function validAmount(amount) {
+      // A diferença é zero apenas para números finitos.
+      return amount is number && amount >= 0 && amount - amount == 0;
+    }
+
+    function initialCategoryBudget(data) {
+      let history = budgetHistory(data);
+      return validMonth(data.created_period_month) && validAmount(data.monthly_limit)
+        && (data.type == 'income' ? history == {} : data.type == 'outcome'
+          && history is map && history.keys().hasOnly([data.created_period_month])
+          && history.get(data.created_period_month, null) == data.monthly_limit);
+    }
+
+    function keepsBudgetEntries(before, after) {
+      let previous = budgetHistory(before);
+      let next = budgetHistory(after);
+      return previous is map && next is map && next.keys().hasAll(previous.keys())
+        && next.diff(previous).affectedKeys().size() <= 1;
+    }
+
+    function keepsCategoryNames(before, after) {
+      let previous = before.get('previous_names', null);
+      return after.name is string && after.previous_names is list
+        && (previous == null || (previous is list && after.previous_names.hasAll(previous)))
+        && (after.name == before.name || before.name in after.previous_names);
+    }
+
+    function validCategoryUpdate() {
+      let before = resource.data;
+      let after = request.resource.data;
+      let changed = after.diff(before).affectedKeys();
+      return activeCategory(before) && (
+        // Edição de categoria ativa ou registro do primeiro limite observado.
+        (changed.hasOnly(['name', 'icon', 'color', 'description', 'previous_names',
+          'monthly_limit', 'monthly_limits', 'updated_at'])
+          && (!changed.hasAny(['name', 'previous_names']) || keepsCategoryNames(before, after))
+          && (!changed.hasAny(['monthly_limit']) || validAmount(after.monthly_limit))
+          && (!changed.hasAny(['monthly_limits']) || keepsBudgetEntries(before, after)))
+        // Arquivar sem alterar nem remover um histórico de limites existente.
+        || (before.get('is_default', false) != true && after.is_active == false
+          && validMonth(after.archived_period_month)
+          && changed.hasOnly(['is_active', 'archived_period_month', 'monthly_limits', 'updated_at'])
+          && (!changed.hasAny(['monthly_limits']) || (budgetHistory(before) == {}
+            && before.type == 'outcome' && budgetHistory(after) is map
+            && budgetHistory(after).keys().hasOnly([after.archived_period_month])
+            && validAmount(budgetHistory(after).get(after.archived_period_month, null)))))
+      );
+    }
+
+    function eligibleCategory(data, categoryId) {
+      let category = getAfter(/databases/$(database)/documents/categories/$(categoryId));
+      return category != null && owns(category.data) && activeCategory(category.data)
+        && category.data.type == data.type;
+    }
+
+    function validCategoryLink(data) {
+      let categoryId = data.get('category_id', null);
+      return categoryId is string && categoryId.matches('[^/]+') && eligibleCategory(data, categoryId);
+    }
+
+    function optionalCategoryLink(data) {
+      return (data.get('category_id', null) == null && !data.keys().hasAny(['category_snapshot']))
+        || validCategoryLink(data);
+    }
+
+    function fixedDescription(data) {
+      return data.get('description', '') in ['Salário Mensal', 'Moradia', 'Transporte', 'Alimentação'];
+    }
+
+    function fixedTransaction(data) {
+      return data.get('is_fixed', false) == true || fixedDescription(data);
+    }
+
+    function validFixedSeed(id, data) {
+      return fixedTransactionPath(id) && data.is_fixed == true && data.source == 'manual'
+        && data.amount == 0 && fixedDescription(data) && validMonth(data.period_month)
+        && id.split('__fixed_')[1].split('_')[0] == data.period_month
+        && optionalCategoryLink(data);
+    }
+
+    function validTransactionCreate(id, data) {
+      return validFixedSeed(id, data)
+        || (id.split('__fixed_').size() == 1 && data.get('is_fixed', false) == false
+          && ((data.source == 'manual' && validCategoryLink(data))
+            || (data.source == 'open_finance_mock' && optionalCategoryLink(data))));
+    }
+
+    function validTransactionUpdate() {
+      let before = resource.data;
+      let after = request.resource.data;
+      let changed = after.diff(before).affectedKeys();
+      return changed.hasOnly(['amount', 'updated_at'])
+        || (!fixedTransaction(before)
+          && changed.hasOnly(['amount', 'date', 'period_month', 'description', 'type',
+            'category', 'category_id', 'category_snapshot', 'updated_at'])
+          && (!changed.hasAny(['type', 'category', 'category_id', 'category_snapshot'])
+            || (changed.hasAny(['category_id', 'type']) && validCategoryLink(after))));
+    }
+
+    match /users/{userId} {
+      allow get: if signedIn() && userId == request.auth.uid;
+      allow create: if signedIn() && userId == request.auth.uid
+        && request.resource.data.keys().hasOnly(['risk_profile'])
+        && request.resource.data.risk_profile is string;
+      allow update: if signedIn() && userId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['risk_profile'])
+        && request.resource.data.risk_profile is string;
+    }
+
+    match /categories/{categoryId} {
+      // A inicialização lê o documento padrão antes de criá-lo.
+      allow get: if (defaultCategoryPath(categoryId)
+        && !exists(/databases/$(database)/documents/categories/$(categoryId))) || owns(resource.data);
+      allow list: if owns(resource.data);
+      allow create: if owns(request.resource.data) && request.resource.data.is_active == true
+        && !request.resource.data.keys().hasAny(['archived_period_month', 'previous_names'])
+        && initialCategoryBudget(request.resource.data)
+        && (defaultCategoryPath(categoryId) ? request.resource.data.is_default == true
+          : categoryId.split('__default_').size() == 1 && request.resource.data.is_default == false);
+      allow update: if keepsOwner() && validCategoryUpdate();
+    }
+
+    match /transactions/{transactionId} {
+      allow get: if (fixedTransactionPath(transactionId)
+        && !exists(/databases/$(database)/documents/transactions/$(transactionId))) || owns(resource.data);
+      allow list: if owns(resource.data);
+      allow create: if owns(request.resource.data) && validTransactionCreate(transactionId, request.resource.data);
+      allow update: if keepsOwner() && validTransactionUpdate();
+      allow delete: if owns(resource.data) && (resource.data.get('source', '') == 'open_finance_mock'
+        || !fixedTransaction(resource.data));
+    }
+
+    match /goals/{goalId} {
+      allow get, list: if owns(resource.data);
+      allow create: if owns(request.resource.data);
+      allow update: if keepsOwner();
+      allow delete: if owns(resource.data);
+    }
+
+    match /open_finance_consents/{consentId} {
+      allow get, list: if owns(resource.data);
+      allow create: if owns(request.resource.data) && request.resource.data.bank_id is string
+        && request.resource.data.bank_id.matches('[A-Za-z0-9-]+')
+        && consentId == request.auth.uid + '_' + request.resource.data.bank_id;
+      allow update: if keepsOwner()
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['bank_id']);
+      allow delete: if owns(resource.data);
+    }
+  }
+}

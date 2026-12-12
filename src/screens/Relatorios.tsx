@@ -1,3 +1,5 @@
+import { feedback } from '../components/feedback/feedbackStore';
+import { FeedbackNotice } from '../components/feedback/Feedback';
 import React, { useCallback, useState } from 'react';
 
 import {
@@ -7,8 +9,7 @@ import {
   ScrollView,
   SafeAreaView,
   TouchableOpacity,
-  ActivityIndicator,
-  Alert
+  ActivityIndicator
 } from 'react-native';
 
 import { MaterialCommunityIcons } from '@expo/vector-icons';
@@ -26,6 +27,7 @@ import {
 import {
   ReportSummary,
   ReportCategoryItem,
+  getMonthlyBudgetUsage,
   reportAnalysisService
 } from '../services/reportAnalysisService';
 
@@ -68,7 +70,7 @@ export default function Relatorios() {
       const user = auth.currentUser;
 
       if (!user) {
-        Alert.alert(
+        feedback.error(
           'Usuário não autenticado',
           'Faça login novamente para carregar seus relatórios.'
         );
@@ -98,7 +100,7 @@ export default function Relatorios() {
       if (!isActive()) return;
       console.error('Erro ao carregar relatório:', error);
 
-      Alert.alert(
+      feedback.error(
         'Erro',
         'Não foi possível carregar o relatório financeiro.'
       );
@@ -134,7 +136,7 @@ export default function Relatorios() {
   };
   const handleExportPdf = async () => {
   if (!report || loading || report.period.periodMonth !== selectedPeriod.periodMonth) {
-    Alert.alert(
+    feedback.info(
       'Relatório indisponível',
       'Aguarde o carregamento dos dados antes de emitir o PDF.'
     );
@@ -162,7 +164,7 @@ export default function Relatorios() {
       );
 
     if (result.cancelled) {
-      Alert.alert(
+      feedback.info(
         'Exportação cancelada',
         'Nenhuma pasta foi selecionada para salvar o relatório.'
       );
@@ -171,7 +173,7 @@ export default function Relatorios() {
     }
 
     if (result.saved) {
-      Alert.alert(
+      feedback.success(
         'Relatório salvo',
         `O arquivo ${result.fileName} foi salvo no dispositivo.`
       );
@@ -179,7 +181,7 @@ export default function Relatorios() {
   } catch (error) {
     console.error('Erro ao exportar relatório em PDF:', error);
 
-    Alert.alert(
+    feedback.error(
       'Erro ao gerar PDF',
       'Não foi possível emitir o relatório em PDF. Tente novamente em alguns instantes.'
     );
@@ -340,6 +342,7 @@ interface ReportOverviewProps {
 const ReportOverview = ({
   report
 }: ReportOverviewProps) => {
+  const budget = getMonthlyBudgetUsage(report.totalOutcome, report.totalPlannedLimit, report.budgetHistoryUnavailable);
   return (
     <View style={styles.overviewCard}>
       <View style={styles.overviewHeader}>
@@ -392,6 +395,10 @@ const ReportOverview = ({
       <Text style={styles.balanceLabel}>
         Saldo do período
       </Text>
+
+      {budget.status === 'no_limite' && (
+        <Text style={styles.budgetAtLimit}>Orçamento · No limite</Text>
+      )}
 
       <View style={styles.overviewGrid}>
         <MetricCard
@@ -579,6 +586,9 @@ interface FinancialInsightCardProps {
 const FinancialInsightCard = ({
   report
 }: FinancialInsightCardProps) => {
+  if (report.budgetHistoryUnavailable) {
+    return <FeedbackNotice tone="warning" title={report.insightTitle}>{report.insightMessage}</FeedbackNotice>;
+  }
   return (
     <View style={styles.insightCard}>
       <View style={styles.insightIconBox}>
@@ -728,7 +738,7 @@ const CategoryReportRow = ({
         </View>
         <Text style={styles.categoryRowSmallText}>
           {category.limit === null ? 'Limite sem histórico' : category.limit > 0
-            ? `${formatPercentage(category.percentageOfLimit)} de ${formatCurrency(category.limit)}`
+            ? `${formatPercentage(category.percentageOfLimit)} de ${formatCurrency(category.limit)} · ${categoryStatusLabels[category.status]}`
             : 'Sem limite definido'}
         </Text>
       </View>
@@ -871,6 +881,10 @@ const getStatusColor = (
 ) => {
   if (status === 'excedido') {
     return '#E74C3C';
+  }
+
+  if (status === 'no_limite') {
+    return '#B76300';
   }
 
   if (status === 'proximo_limite') {
@@ -1086,6 +1100,17 @@ const styles = StyleSheet.create({
     marginBottom: 16
   },
 
+  budgetAtLimit: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#FEF0D9',
+    color: '#854600',
+    fontWeight: '700',
+    fontSize: 12,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    marginTop: 10
+  },
   overviewGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',

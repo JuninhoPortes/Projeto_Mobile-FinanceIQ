@@ -1,4 +1,5 @@
 import React from 'react';
+import { FeedbackNotice } from '../components/feedback/Feedback';
 
 import {
   View,
@@ -472,20 +473,9 @@ export default function OpenFinanceBankDetails({
 
         </View>
 
-        {/* AVISO */}
-        <View style={styles.noticeCard}>
-
-          <MaterialCommunityIcons
-            name="information-outline"
-            size={22}
-            color="#1B365D"
-          />
-
-          <Text style={styles.noticeText}>
-            Os dados apresentados nesta tela são simulados para fins acadêmicos. A integração representa um mock inspirado no Open Finance, sem conexão real com instituições bancárias.
-          </Text>
-
-        </View>
+        <FeedbackNotice>
+          Os dados apresentados nesta tela são simulados para fins acadêmicos. A integração representa um mock inspirado no Open Finance, sem conexão real com instituições bancárias.
+        </FeedbackNotice>
 
       </ScrollView>
 
@@ -906,21 +896,5 @@ const styles = StyleSheet.create({
     marginVertical: 15,
     lineHeight: 20
   },
-
-  noticeCard: {
-    backgroundColor: '#EAF3FB',
-    borderRadius: 18,
-    padding: 16,
-    flexDirection: 'row',
-    alignItems: 'flex-start'
-  },
-
-  noticeText: {
-    flex: 1,
-    marginLeft: 10,
-    fontSize: 13,
-    color: '#2C3E50',
-    lineHeight: 19
-  }
 
 });

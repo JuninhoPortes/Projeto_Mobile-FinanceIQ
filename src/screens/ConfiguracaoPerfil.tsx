@@ -1,3 +1,5 @@
+import { feedback } from '../components/feedback/feedbackStore';
+import { FieldError } from '../components/feedback/Feedback';
 import React, { useState } from 'react';
 
 import {
@@ -7,7 +9,6 @@ import {
   SafeAreaView,
   TouchableOpacity,
   TextInput,
-  Alert,
   ScrollView
 } from 'react-native';
 
@@ -31,6 +32,7 @@ export default function ConfiguracaoPerfil({
   const [renda, setRenda] = useState('');
 
   const [perfilSelecionado, setPerfilSelecionado] = useState('');
+  const [attempted, setAttempted] = useState(false);
 
   const user = auth.currentUser;
 
@@ -38,20 +40,15 @@ export default function ConfiguracaoPerfil({
   // FINALIZAR CONFIGURAÇÃO
   // =========================
   const handleComecar = async () => {
+    setAttempted(true);
 
     if (!renda || !perfilSelecionado) {
-
-      Alert.alert(
-        'Aviso',
-        'Por favor, informe seu salário mensal e selecione um perfil.'
-      );
-
       return;
     }
 
     if (!user?.uid) {
 
-      Alert.alert(
+      feedback.error(
         'Erro',
         'Sessão expirada. Faça login novamente.'
       );
@@ -66,12 +63,6 @@ export default function ConfiguracaoPerfil({
     );
 
     if (isNaN(salarioMensal) || salarioMensal < 0) {
-
-      Alert.alert(
-        'Erro',
-        'Informe um valor válido para o salário mensal.'
-      );
-
       return;
     }
 
@@ -113,7 +104,7 @@ export default function ConfiguracaoPerfil({
 
       }
 
-      Alert.alert(
+      feedback.success(
         'Sucesso',
         'Perfil configurado com sucesso!'
       );
@@ -124,7 +115,7 @@ export default function ConfiguracaoPerfil({
 
       console.error(error);
 
-      Alert.alert(
+      feedback.error(
         'Erro',
         'Não foi possível salvar seu perfil.'
       );
@@ -167,6 +158,8 @@ export default function ConfiguracaoPerfil({
           />
 
         </View>
+        <FieldError message={attempted && (!renda || !(parseFloat(renda.replace(',', '.')) >= 0))
+          ? 'Informe um valor válido para o salário mensal.' : undefined} />
 
         <Text style={styles.helperText}>
           Esse valor será registrado como sua entrada fixa mensal em “Salário Mensal”.
@@ -176,6 +169,7 @@ export default function ConfiguracaoPerfil({
         <Text style={styles.label}>
           Perfil de Risco
         </Text>
+        <FieldError message={attempted && !perfilSelecionado ? 'Selecione um perfil.' : undefined} />
 
         <RiskCard
           title="Conservador"

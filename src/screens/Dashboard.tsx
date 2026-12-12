@@ -1,3 +1,4 @@
+import { FeedbackNotice } from '../components/feedback/Feedback';
 import React, {
   useState,
   useCallback
@@ -118,6 +119,13 @@ const panoramaVisualStatus: Record<MonthlyBudgetStatus, PanoramaVisualStatus> = 
     backgroundColor: '#FEF0D9',
     icon: 'speedometer'
   },
+  no_limite: {
+    title: 'Limite do orçamento atingido',
+    badge: 'No limite',
+    color: '#B76300',
+    backgroundColor: '#FEF0D9',
+    icon: 'flag-outline'
+  },
   excedido: {
     title: 'Gastos acima do planejado',
     badge: 'Orçamento excedido',
@@ -134,6 +142,7 @@ export default function Dashboard() {
 
   const [monthlyReport, setMonthlyReport] =
     useState<ReportSummary | null>(null);
+  const [loadErrorOwner, setLoadErrorOwner] = useState<string>();
 
   const [goalsOverview, setGoalsOverview] =
     useState<GoalsOverview | null>(null);
@@ -191,8 +200,10 @@ export default function Dashboard() {
 
       setMonthlyReport(generatedReport);
       setGoalsOverview(generatedGoalsOverview);
+      if (auth.currentUser?.uid === user.uid) setLoadErrorOwner(undefined);
 
     } catch (error) {
+      if (auth.currentUser?.uid === user.uid) setLoadErrorOwner(user.uid);
 
       console.error(
         'Erro ao carregar Dashboard:',
@@ -414,6 +425,12 @@ export default function Dashboard() {
               ?.split(' ')[0] || 'Usuário'
           } 👋
         </Text>
+
+        {loadErrorOwner && loadErrorOwner === user?.uid && (
+          <FeedbackNotice tone="error" title="Falha ao atualizar o Dashboard">
+            Não foi possível carregar os dados financeiros. Abra a tela novamente para tentar outra vez.
+          </FeedbackNotice>
+        )}
 
         {/* SALDO */}
         <View style={styles.balanceCard}>
@@ -731,9 +748,9 @@ export const MonthPanoramaCard = ({
         {status.title}
       </Text>
 
-      <Text style={styles.panoramaMessage}>
-        {budget.message}
-      </Text>
+      {budgetHistoryUnavailable ? (
+        <FeedbackNotice tone="warning"><Text style={styles.panoramaMessage}>{budget.message}</Text></FeedbackNotice>
+      ) : <Text style={styles.panoramaMessage}>{budget.message}</Text>}
 
       <View style={styles.panoramaProgressBox}>
 

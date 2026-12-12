@@ -9,6 +9,7 @@ import type {
 } from './reportAnalysisService';
 
 import type { CategoryStatus } from '../constants/financialRules';
+import { getMonthlyBudgetUsage } from './reportAnalysisService';
 
 interface ExportMonthlyReportOptions {
   userName?: string;
@@ -109,6 +110,7 @@ const getStatusLabel = (
     controlado: 'Controlado',
     atencao: 'Atenção',
     proximo_limite: 'Próximo do limite',
+    no_limite: 'No limite',
     excedido: 'Limite excedido',
     sem_limite: 'Sem limite'
   };
@@ -277,6 +279,7 @@ const buildReportHtml = (
 
   const balanceClass =
     getBalanceClass(report.balanceStatus);
+  const budget = getMonthlyBudgetUsage(report.totalOutcome, report.totalPlannedLimit, report.budgetHistoryUnavailable);
 
   const incomeWidth =
     getSafeProgress(report.incomePercentage);
@@ -657,9 +660,15 @@ const buildReportHtml = (
             color: #9A6B00;
           }
 
-          .status-proximo_limite {
+          .status-proximo_limite,
+          .status-no_limite {
             background: #FEF0D9;
             color: #B76300;
+          }
+
+          .summary-card .status-no_limite {
+            display: inline-block;
+            margin-top: 5px;
           }
 
           .status-excedido {
@@ -852,6 +861,7 @@ const buildReportHtml = (
                         : `${formatCurrency(Math.abs(report.totalRemainingLimit))} acima`
                     }
                   </small>
+                  ${budget.status === 'no_limite' ? '<small class="status-pill status-no_limite">No limite</small>' : ''}
                 </div>
               </div>
             </section>

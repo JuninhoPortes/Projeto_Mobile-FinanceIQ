@@ -1,5 +1,6 @@
 import type { Category } from '../database/categoryService';
 import type { Transaction } from '../database/transactionService';
+import { getTransactionDate } from './periodService';
 
 import {
   CategoryStatus,
@@ -49,6 +50,7 @@ export interface CategorySummary {
   exceededCount: number;
   attentionCount: number;
   nearLimitCount: number;
+  atLimitCount: number;
   controlledCount: number;
   highestSpentCategory?: AnalyzedCategory;
 }
@@ -100,64 +102,6 @@ const getCurrentMonthPeriod = (
   };
 };
 
-const parseDateString = (value: string): Date | null => {
-  const dateOnlyMatch = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-
-  if (dateOnlyMatch) {
-    const [, year, month, day] = dateOnlyMatch;
-
-    return new Date(
-      Number(year),
-      Number(month) - 1,
-      Number(day)
-    );
-  }
-
-  const parsedDate = new Date(value);
-
-  if (Number.isNaN(parsedDate.getTime())) {
-    return null;
-  }
-
-  return parsedDate;
-};
-
-const getTransactionDate = (
-  transaction: Transaction
-): Date | null => {
-  if (transaction.original_date) {
-    const originalDate = parseDateString(transaction.original_date);
-
-    if (originalDate) {
-      return originalDate;
-    }
-  }
-
-  const dateValue = transaction.date;
-
-  if (!dateValue) {
-    return null;
-  }
-
-  if (dateValue instanceof Date) {
-    return dateValue;
-  }
-
-  if (typeof dateValue === 'string') {
-    return parseDateString(dateValue);
-  }
-
-  if (typeof dateValue?.toDate === 'function') {
-    return dateValue.toDate();
-  }
-
-  if (typeof dateValue?.seconds === 'number') {
-    return new Date(dateValue.seconds * 1000);
-  }
-
-  return null;
-};
-
 const isTransactionInsidePeriod = (
   transaction: Transaction,
   period: MonthAnalysisPeriod
@@ -193,7 +137,7 @@ const generateCategoryInsight = (
     return `A categoria ${categoryName} ainda não possui um limite definido. Definir um limite ajuda o FinanceIQ a acompanhar melhor seus gastos e criar projeções educativas.`;
   }
 
-  if (remaining === 0) {
+  if (status === 'no_limite') {
     return `A categoria ${categoryName} atingiu exatamente o limite definido de ${formattedLimit}. Como ainda restam ${period.daysRemaining} dia(s) neste mês, vale acompanhar os próximos lançamentos com atenção para não passar do planejado.`;
   }
 
@@ -313,6 +257,9 @@ export const categoryAnalysisService = {
     const nearLimitCount = analyzedCategories.filter(
       category => category.status === 'proximo_limite'
     ).length;
+    const atLimitCount = analyzedCategories.filter(
+      category => category.status === 'no_limite'
+    ).length;
 
     const controlledCount = analyzedCategories.filter(
       category => category.status === 'controlado'
@@ -335,6 +282,7 @@ export const categoryAnalysisService = {
       exceededCount,
       attentionCount,
       nearLimitCount,
+      atLimitCount,
       controlledCount,
       highestSpentCategory
     };

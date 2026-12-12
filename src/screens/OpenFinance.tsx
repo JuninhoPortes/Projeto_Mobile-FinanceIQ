@@ -1,3 +1,5 @@
+import { feedback } from '../components/feedback/feedbackStore';
+import { FeedbackNotice } from '../components/feedback/Feedback';
 import React, {
   useCallback,
   useState
@@ -10,8 +12,7 @@ import {
   ScrollView,
   SafeAreaView,
   TouchableOpacity,
-  ActivityIndicator,
-  Alert
+  ActivityIndicator
 } from 'react-native';
 
 import { MaterialCommunityIcons } from '@expo/vector-icons';
@@ -211,7 +212,7 @@ export default function OpenFinance({
 
     if (!user?.uid) {
 
-      Alert.alert(
+      feedback.error(
         'Erro',
         'Usuário não autenticado.'
       );
@@ -248,7 +249,7 @@ export default function OpenFinance({
         error
       );
 
-      Alert.alert(
+      feedback.error(
         'Erro de conexão',
         'Não foi possível carregar os dados do Open Finance Mock. Verifique se o backend está rodando e se o endereço em src/services/api.ts está correto.'
       );
@@ -418,7 +419,7 @@ export default function OpenFinance({
 
     if (!user?.uid) {
 
-      Alert.alert(
+      feedback.error(
         'Erro',
         'Usuário não autenticado.'
       );
@@ -428,7 +429,7 @@ export default function OpenFinance({
 
     if (selectedBank.connected) {
 
-      Alert.alert(
+      feedback.confirm(
         'Desconectar instituição',
         `Deseja remover a autorização simulada do ${selectedBank.name}? As transações importadas deste banco também serão removidas dos seus lançamentos, fazendo a Dashboard voltar ao valor anterior.`,
         [
@@ -480,7 +481,7 @@ export default function OpenFinance({
                   setPermissions(INITIAL_PERMISSIONS);
                 }
 
-                Alert.alert(
+                feedback.success(
                   'Banco desconectado',
                   `${selectedBank.name} foi desconectado.\n${removeResult.removedCount} transação(ões) importada(s) foram removida(s).`
                 );
@@ -492,7 +493,7 @@ export default function OpenFinance({
                   error
                 );
 
-                Alert.alert(
+                feedback.error(
                   'Erro',
                   'Não foi possível desconectar o banco e remover os dados importados.'
                 );
@@ -511,7 +512,7 @@ export default function OpenFinance({
       return;
     }
 
-    Alert.alert(
+    feedback.confirm(
       `Autorizar ${selectedBank.name}`,
       `Deseja permitir que o FinanceIQ acesse dados simulados do ${selectedBank.name} por meio do Open Finance Mock?`,
       [
@@ -553,6 +554,7 @@ export default function OpenFinance({
                 });
 
               setBanks(updatedBanks);
+              feedback.success('Banco autorizado', `${selectedBank.name} foi conectado à simulação.`);
 
             } catch (error) {
 
@@ -561,7 +563,7 @@ export default function OpenFinance({
                 error
               );
 
-              Alert.alert(
+              feedback.error(
                 'Erro',
                 'Não foi possível salvar a autorização do banco.'
               );
@@ -593,7 +595,7 @@ export default function OpenFinance({
 
     if (connectedBanks.length === 0) {
 
-      Alert.alert(
+      feedback.notice(
         'Nenhum banco conectado',
         'Autorize pelo menos uma instituição antes de conceder permissões.'
       );
@@ -603,7 +605,7 @@ export default function OpenFinance({
 
     if (selectedPermission.granted) {
 
-      Alert.alert(
+      feedback.confirm(
         'Revogar permissão',
         `Deseja revogar a permissão de ${selectedPermission.label.toLowerCase()}?`,
         [
@@ -634,6 +636,7 @@ export default function OpenFinance({
                   updatedPermissions,
                   banks
                 );
+                feedback.success('Permissão revogada', selectedPermission.label);
 
               } catch (error) {
 
@@ -642,7 +645,7 @@ export default function OpenFinance({
                   error
                 );
 
-                Alert.alert(
+                feedback.error(
                   'Erro',
                   'Não foi possível revogar a permissão.'
                 );
@@ -657,7 +660,7 @@ export default function OpenFinance({
       return;
     }
 
-    Alert.alert(
+    feedback.confirm(
       'Conceder permissão',
       selectedPermission.description,
       [
@@ -687,6 +690,7 @@ export default function OpenFinance({
                 updatedPermissions,
                 banks
               );
+              feedback.success('Permissão concedida', selectedPermission.label);
 
             } catch (error) {
 
@@ -695,7 +699,7 @@ export default function OpenFinance({
                 error
               );
 
-              Alert.alert(
+              feedback.error(
                 'Erro',
                 'Não foi possível salvar a permissão.'
               );
@@ -718,7 +722,7 @@ export default function OpenFinance({
 
     if (!bank.connected) {
 
-      Alert.alert(
+      feedback.notice(
         'Instituição não autorizada',
         `Para visualizar os dados do ${bank.name}, autorize primeiro a integração pelo botão ao lado da instituição.`
       );
@@ -770,7 +774,7 @@ export default function OpenFinance({
 
     if (connectedBanks.length === 0) {
 
-      Alert.alert(
+      feedback.notice(
         'Nenhum banco conectado',
         'Autorize pelo menos uma instituição antes de sincronizar os dados.'
       );
@@ -780,7 +784,7 @@ export default function OpenFinance({
 
     if (!canReadTransactions) {
 
-      Alert.alert(
+      feedback.notice(
         'Permissão necessária',
         'Para importar dados do Open Finance Mock, conceda a permissão de Histórico de transações.'
       );
@@ -790,7 +794,7 @@ export default function OpenFinance({
 
     if (!user?.uid) {
 
-      Alert.alert(
+      feedback.error(
         'Erro',
         'Usuário não autenticado.'
       );
@@ -798,7 +802,7 @@ export default function OpenFinance({
       return;
     }
 
-    Alert.alert(
+    feedback.confirm(
       'Importar transações',
       'Deseja importar as transações simuladas dos bancos autorizados para seus lançamentos financeiros? As transações já importadas não serão duplicadas.',
       [
@@ -878,7 +882,7 @@ export default function OpenFinance({
 
               setBanks(updatedBanks);
 
-              Alert.alert(
+              feedback.success(
                 'Sincronização concluída',
                 `${importResult.importedCount} transação(ões) importada(s).\n${importResult.skippedCount} transação(ões) ignorada(s) por já existirem ou por dados inválidos.`
               );
@@ -892,7 +896,7 @@ export default function OpenFinance({
                 error
               );
 
-              Alert.alert(
+              feedback.error(
                 'Erro',
                 'Não foi possível importar as transações para o Firestore.'
               );
@@ -1213,20 +1217,9 @@ export default function OpenFinance({
 
         </TouchableOpacity>
 
-        {/* AVISO */}
-        <View style={styles.noticeCard}>
-
-          <MaterialCommunityIcons
-            name="information-outline"
-            size={22}
-            color="#1B365D"
-          />
-
-          <Text style={styles.noticeText}>
-            Esta tela representa uma simulação acadêmica inspirada no Open Finance. Nenhum dado bancário real é coletado ou compartilhado automaticamente.
-          </Text>
-
-        </View>
+        <FeedbackNotice>
+          Esta tela representa uma simulação acadêmica inspirada no Open Finance. Nenhum dado bancário real é coletado ou compartilhado automaticamente.
+        </FeedbackNotice>
 
       </ScrollView>
 
@@ -1441,21 +1434,5 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     marginLeft: 8
   },
-
-  noticeCard: {
-    backgroundColor: '#EAF3FB',
-    borderRadius: 18,
-    padding: 16,
-    flexDirection: 'row',
-    alignItems: 'flex-start'
-  },
-
-  noticeText: {
-    flex: 1,
-    marginLeft: 10,
-    fontSize: 13,
-    color: '#2C3E50',
-    lineHeight: 19
-  }
 
 });

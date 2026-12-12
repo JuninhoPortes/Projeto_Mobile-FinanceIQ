@@ -15,7 +15,7 @@ import {
 } from 'firebase/firestore';
 
 import { db } from '../../firebaseConfig';
-import { periodService } from '../services/periodService';
+import { getDateFromValue, getTransactionDate, periodService } from '../services/periodService';
 import { Category, categoryService } from './categoryService';
 import { createCategoryResolver, isActiveCategory } from '../constants/financialRules';
 
@@ -124,30 +124,6 @@ const isFixedTransactionDescription = (
   return fixedTransactionDescriptions.includes(description);
 };
 
-const parseDateString = (
-  value: string
-): Date | null => {
-  const dateOnlyMatch = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-
-  if (dateOnlyMatch) {
-    const [, year, month, day] = dateOnlyMatch;
-
-    return new Date(
-      Number(year),
-      Number(month) - 1,
-      Number(day)
-    );
-  }
-
-  const parsedDate = new Date(value);
-
-  if (Number.isNaN(parsedDate.getTime())) {
-    return null;
-  }
-
-  return parsedDate;
-};
-
 const parsePeriodMonthToDate = (
   periodMonth: string
 ) => {
@@ -164,46 +140,6 @@ const parsePeriodMonthToDate = (
     0,
     0
   );
-};
-
-const getDateFromValue = (
-  value: any
-): Date | null => {
-  if (!value) {
-    return null;
-  }
-
-  if (value instanceof Date) {
-    return value;
-  }
-
-  if (typeof value === 'string') {
-    return parseDateString(value);
-  }
-
-  if (typeof value?.toDate === 'function') {
-    return value.toDate();
-  }
-
-  if (typeof value?.seconds === 'number') {
-    return new Date(value.seconds * 1000);
-  }
-
-  return null;
-};
-
-const getTransactionDate = (
-  transaction: Transaction
-): Date | null => {
-  if (transaction.original_date) {
-    const originalDate = parseDateString(transaction.original_date);
-
-    if (originalDate) {
-      return originalDate;
-    }
-  }
-
-  return getDateFromValue(transaction.date);
 };
 
 const getPeriodMonthFromTransaction = (
@@ -243,10 +179,7 @@ const normalizeImportedTransactionDate = (
     transaction.transactionDate;
 
   if (possibleDate) {
-    const parsedDate =
-      typeof possibleDate === 'string'
-        ? parseDateString(possibleDate)
-        : getDateFromValue(possibleDate);
+    const parsedDate = getDateFromValue(possibleDate);
 
     if (parsedDate) {
       return parsedDate;
