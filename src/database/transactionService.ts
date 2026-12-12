@@ -8,12 +8,16 @@ import {
   query,
   where,
   orderBy,
+  runTransaction,
   serverTimestamp,
-  Timestamp
+  Timestamp,
+  type Transaction as FirestoreTransaction
 } from 'firebase/firestore';
 
 import { db } from '../../firebaseConfig';
-import { periodService } from '../services/periodService';
+import { getDateFromValue, getTransactionDate, periodService } from '../services/periodService';
+import { Category, categoryService } from './categoryService';
+import { createCategoryResolver, isActiveCategory } from '../constants/financialRules';
 
 export interface Transaction {
   id?: string;
@@ -22,6 +26,8 @@ export interface Transaction {
   amount: number;
   type: 'income' | 'outcome';
   category: string;
+  category_id?: string | null;
+  category_snapshot?: Pick<Category, 'color' | 'icon'>;
   date?: any;
   period_month?: string;
   is_fixed?: boolean;
@@ -37,6 +43,39 @@ export interface Transaction {
 }
 
 const COLLECTION_NAME = 'transactions';
+
+const captureCategory = (category: Category & { id: string }) => ({
+  category: category.name,
+  category_id: category.id,
+  category_snapshot: { color: category.color || '#1B365D', icon: category.icon || 'tag' }
+});
+
+const categoryFieldsFor = (transaction: Transaction, resolve: ReturnType<typeof createCategoryResolver>) => {
+  const category = resolve(transaction);
+  return category?.id ? captureCategory({ ...category, id: category.id }) : { category_id: null };
+};
+
+const findActiveCategoryId = async (userId: string, name: string, type: Transaction['type']) => {
+  const categories = await categoryService.listActive(userId);
+  const matches = categories.filter(category => category.type === type && category.name === name);
+  return matches.length === 1 ? matches[0].id : undefined;
+};
+
+const getActiveCategory = async (
+  transaction: FirestoreTransaction,
+  id: string | null | undefined,
+  userId: string | undefined,
+  type: Transaction['type']
+) => {
+  if (id) {
+    const snapshot = await transaction.get(doc(db, 'categories', id));
+    const category = snapshot.data() as Category | undefined;
+    if (category && category.user_id === userId && category.type === type && isActiveCategory(category)) {
+      return { ...category, id };
+    }
+  }
+  throw new Error('Selecione uma categoria válida e ativa para este lançamento.');
+};
 
 const FIXED_TRANSACTIONS: Transaction[] = [
   {
@@ -85,30 +124,6 @@ const isFixedTransactionDescription = (
   return fixedTransactionDescriptions.includes(description);
 };
 
-const parseDateString = (
-  value: string
-): Date | null => {
-  const dateOnlyMatch = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-
-  if (dateOnlyMatch) {
-    const [, year, month, day] = dateOnlyMatch;
-
-    return new Date(
-      Number(year),
-      Number(month) - 1,
-      Number(day)
-    );
-  }
-
-  const parsedDate = new Date(value);
-
-  if (Number.isNaN(parsedDate.getTime())) {
-    return null;
-  }
-
-  return parsedDate;
-};
-
 const parsePeriodMonthToDate = (
   periodMonth: string
 ) => {
@@ -125,46 +140,6 @@ const parsePeriodMonthToDate = (
     0,
     0
   );
-};
-
-const getDateFromValue = (
-  value: any
-): Date | null => {
-  if (!value) {
-    return null;
-  }
-
-  if (value instanceof Date) {
-    return value;
-  }
-
-  if (typeof value === 'string') {
-    return parseDateString(value);
-  }
-
-  if (typeof value?.toDate === 'function') {
-    return value.toDate();
-  }
-
-  if (typeof value?.seconds === 'number') {
-    return new Date(value.seconds * 1000);
-  }
-
-  return null;
-};
-
-const getTransactionDate = (
-  transaction: Transaction
-): Date | null => {
-  if (transaction.original_date) {
-    const originalDate = parseDateString(transaction.original_date);
-
-    if (originalDate) {
-      return originalDate;
-    }
-  }
-
-  return getDateFromValue(transaction.date);
 };
 
 const getPeriodMonthFromTransaction = (
@@ -204,10 +179,7 @@ const normalizeImportedTransactionDate = (
     transaction.transactionDate;
 
   if (possibleDate) {
-    const parsedDate =
-      typeof possibleDate === 'string'
-        ? parseDateString(possibleDate)
-        : getDateFromValue(possibleDate);
+    const parsedDate = getDateFromValue(possibleDate);
 
     if (parsedDate) {
       return parsedDate;
@@ -255,6 +227,7 @@ export const transactionService = {
 
     const periodStartDate =
       parsePeriodMonthToDate(periodMonth);
+    let resolveCategory: ReturnType<typeof createCategoryResolver> | undefined;
 
     for (const transaction of FIXED_TRANSACTIONS) {
       const transactionKey =
@@ -264,10 +237,14 @@ export const transactionService = {
         existingFixedTransactions.has(transactionKey);
 
       if (!alreadyExists) {
-        await addDoc(
-          collection(db, COLLECTION_NAME),
-          {
+        resolveCategory ??= createCategoryResolver(await categoryService.listAll(userId));
+        const ref = doc(db, COLLECTION_NAME, `${userId}__fixed_${periodMonth}_${encodeURIComponent(transaction.description)}`);
+        const categoryFields = categoryFieldsFor(transaction, resolveCategory);
+        await runTransaction(db, async write => {
+          if ((await write.get(ref)).exists()) return;
+          write.set(ref, {
             ...transaction,
+            ...categoryFields,
             user_id: userId,
             amount: 0,
             is_fixed: true,
@@ -276,8 +253,8 @@ export const transactionService = {
             date: Timestamp.fromDate(periodStartDate),
             created_at: serverTimestamp(),
             updated_at: serverTimestamp()
-          }
-        );
+          });
+        });
       }
     }
   },
@@ -286,11 +263,9 @@ export const transactionService = {
   // LISTAR LANÇAMENTOS DO MÊS ATUAL
   // =========================
   listAll: async (
-    userId: string
+    userId: string,
+    currentPeriodMonth = periodService.getCurrentPeriodMonth()
   ): Promise<Transaction[]> => {
-    const currentPeriodMonth =
-      periodService.getCurrentPeriodMonth();
-
     await transactionService.createDefaultTransactions(
       userId,
       currentPeriodMonth
@@ -369,13 +344,11 @@ export const transactionService = {
     data: Partial<
       Pick<
         Transaction,
-        'amount' | 'category' | 'description' | 'type' | 'date' | 'period_month'
+        'amount' | 'category' | 'category_id' | 'description' | 'type' | 'date' | 'period_month'
       >
     >
   ) => {
-    const cleanData: any = {
-      ...data
-    };
+    const { category, category_id, ...cleanData } = data;
 
     const updatedDate =
       getDateFromValue(cleanData.date);
@@ -387,13 +360,28 @@ export const transactionService = {
         periodService.getPeriodMonthFromDate(updatedDate);
     }
 
-    await updateDoc(
-      doc(db, COLLECTION_NAME, id),
-      {
-        ...cleanData,
-        updated_at: serverTimestamp()
+    const ref = doc(db, COLLECTION_NAME, id);
+    if (category === undefined && category_id === undefined && data.type === undefined) {
+      await updateDoc(ref, { ...cleanData, updated_at: serverTimestamp() });
+      return;
+    }
+    await runTransaction(db, async transaction => {
+      const current = (await transaction.get(ref)).data() as Transaction | undefined;
+      if (!current) throw new Error('Lançamento não encontrado.');
+
+      const nextType = data.type ?? current.type;
+      const changedCategory = (category_id !== undefined && category_id !== current.category_id) ||
+        (category_id === undefined && category !== undefined && category !== current.category) ||
+        nextType !== current.type;
+      let nextCategory = {};
+      if (changedCategory) {
+        const categoryId = category_id ?? (current.user_id && category
+          ? await findActiveCategoryId(current.user_id, category, nextType)
+          : undefined);
+        nextCategory = captureCategory(await getActiveCategory(transaction, categoryId, current.user_id, nextType));
       }
-    );
+      transaction.update(ref, { ...cleanData, ...nextCategory, updated_at: serverTimestamp() });
+    });
   },
 
   // =========================
@@ -412,13 +400,16 @@ export const transactionService = {
       transaction.period_month ||
       periodService.getPeriodMonthFromDate(transactionDate);
 
-    const docRef = await addDoc(
-      collection(db, COLLECTION_NAME),
-      {
+    const categoryId = transaction.category_id ??
+      await findActiveCategoryId(userId, transaction.category, transaction.type);
+    const docRef = doc(collection(db, COLLECTION_NAME));
+    await runTransaction(db, async write => {
+      const category = await getActiveCategory(write, categoryId, userId, transaction.type);
+      write.set(docRef, {
         description: transaction.description,
         amount: transaction.amount,
         type: transaction.type,
-        category: transaction.category,
+        ...captureCategory(category),
         user_id: userId,
         is_fixed: false,
         source: transaction.source || 'manual',
@@ -426,8 +417,8 @@ export const transactionService = {
         period_month: periodMonth,
         created_at: serverTimestamp(),
         updated_at: serverTimestamp()
-      }
-    );
+      });
+    });
 
     return docRef.id;
   },
@@ -440,6 +431,7 @@ export const transactionService = {
     transactions: any[]
   ) => {
     let importedCount = 0;
+    let resolveCategory: ReturnType<typeof createCategoryResolver> | undefined;
 
     for (const transaction of transactions) {
       const externalId =
@@ -468,6 +460,15 @@ export const transactionService = {
 
       const periodMonth =
         periodService.getPeriodMonthFromDate(transactionDate);
+      const categoryName = transaction.category || 'Outros';
+      resolveCategory ??= createCategoryResolver(await categoryService.listActive(userId));
+      const categoryFields = categoryFieldsFor({
+        category: categoryName,
+        type: transaction.type,
+        user_id: userId,
+        description: transaction.description,
+        amount: transaction.amount
+      }, resolveCategory);
 
       await addDoc(
         collection(db, COLLECTION_NAME),
@@ -476,7 +477,8 @@ export const transactionService = {
           description: transaction.description,
           amount: Math.abs(Number(transaction.amount) || 0),
           type: transaction.type,
-          category: transaction.category || 'Outros',
+          category: categoryName,
+          ...categoryFields,
           source: 'open_finance_mock',
           bank_name: transaction.bankName || transaction.bank_name || '',
           account_id: transaction.accountId || transaction.account_id || '',

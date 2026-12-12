@@ -1,12 +1,11 @@
 import 'react-native-gesture-handler';
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   NavigationContainer,
   useNavigationContainerRef
 } from '@react-navigation/native';
 import {
   BackHandler,
-  Alert,
   Platform,
   StatusBar,
   View,
@@ -15,6 +14,8 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import AppNavigator from './src/AppNavigator';
+import { FeedbackDialogHost, SnackbarHost } from './src/components/feedback/Feedback';
+import { feedback } from './src/components/feedback/feedbackStore';
 
 // ✅ Importa o Auth do Firebase para fazer o SignOut
 import { auth } from './firebaseConfig';
@@ -25,6 +26,7 @@ const INACTIVITY_TIMEOUT = 5 * 60 * 1000; //5minutos
 
 export default function App() {
   const navigationRef = useNavigationContainerRef<any>();
+  const [tabsVisible, setTabsVisible] = useState(false);
   const timerRef = useRef<any>(null);
   
   const isExpiringRef = useRef<boolean>(false);
@@ -63,19 +65,12 @@ export default function App() {
         });
       }
       
-      Alert.alert(
+      feedback.sessionExpired(
         'Sessão Expirada',
         'Sua sessão expirou por inatividade para sua segurança. Por favor, faça login novamente.',
-        [
-          {
-            text: 'OK',
-            onPress: () => {
-              setTimeout(() => {
-                isExpiringRef.current = false;
-              }, 500);
-            }
-          }
-        ]
+        () => {
+          setTimeout(() => { isExpiringRef.current = false; }, 500);
+        }
       );
     } catch (error) {
       console.error('Erro ao encerrar sessão por inatividade:', error);
@@ -95,6 +90,8 @@ export default function App() {
 
   // Monitora interações extras e mudanças de estado de navegação
   const handleStateChange = () => {
+    const state = navigationRef.getRootState();
+    setTabsVisible(state?.routes[state.index]?.name === 'Index');
     resetInactivityTimer(); // Reseta o timer sempre que o usuário muda de tela ou interage com abas
   };
 
@@ -130,7 +127,7 @@ export default function App() {
         return true;
       }
 
-      Alert.alert(
+      feedback.confirm(
         'Sair',
         'Deseja realmente sair do aplicativo?',
         [
@@ -167,11 +164,14 @@ export default function App() {
             garantindo que o Dashboard seja monitorado pelo roteador */}
         <NavigationContainer 
           ref={navigationRef}
+          onReady={handleStateChange}
           onStateChange={handleStateChange}
         >
           <AppNavigator />
         </NavigationContainer>
+        <SnackbarHost active={!tabsVisible} />
       </View>
+      <FeedbackDialogHost />
     </SafeAreaProvider>
   );
 }

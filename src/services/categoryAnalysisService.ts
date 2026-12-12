@@ -1,9 +1,15 @@
 import type { Category } from '../database/categoryService';
 import type { Transaction } from '../database/transactionService';
+import { getTransactionDate } from './periodService';
 
 import {
   CategoryStatus,
-  financialRules
+  createCategoryResolver,
+  getBudgetRemaining,
+  getCategoryBudgetUsage,
+  getCategoryMonthlyLimit,
+  isActiveCategory,
+  sumBudgetAmounts
 } from '../constants/financialRules';
 
 import {
@@ -44,6 +50,7 @@ export interface CategorySummary {
   exceededCount: number;
   attentionCount: number;
   nearLimitCount: number;
+  atLimitCount: number;
   controlledCount: number;
   highestSpentCategory?: AnalyzedCategory;
 }
@@ -53,18 +60,6 @@ const formatCurrency = (value: number) => {
     style: 'currency',
     currency: 'BRL'
   });
-};
-
-const normalizeText = (value: string) => {
-  return value
-    .trim()
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-};
-
-const categoryAliases: Record<string, string[]> = {
-  outros: ['geral', 'outro', 'outros', 'sem categoria']
 };
 
 const getCurrentMonthPeriod = (
@@ -107,68 +102,13 @@ const getCurrentMonthPeriod = (
   };
 };
 
-const parseDateString = (value: string): Date | null => {
-  const dateOnlyMatch = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-
-  if (dateOnlyMatch) {
-    const [, year, month, day] = dateOnlyMatch;
-
-    return new Date(
-      Number(year),
-      Number(month) - 1,
-      Number(day)
-    );
-  }
-
-  const parsedDate = new Date(value);
-
-  if (Number.isNaN(parsedDate.getTime())) {
-    return null;
-  }
-
-  return parsedDate;
-};
-
-const getTransactionDate = (
-  transaction: Transaction
-): Date | null => {
-  if (transaction.original_date) {
-    const originalDate = parseDateString(transaction.original_date);
-
-    if (originalDate) {
-      return originalDate;
-    }
-  }
-
-  const dateValue = transaction.date;
-
-  if (!dateValue) {
-    return null;
-  }
-
-  if (dateValue instanceof Date) {
-    return dateValue;
-  }
-
-  if (typeof dateValue === 'string') {
-    return parseDateString(dateValue);
-  }
-
-  if (typeof dateValue?.toDate === 'function') {
-    return dateValue.toDate();
-  }
-
-  if (typeof dateValue?.seconds === 'number') {
-    return new Date(dateValue.seconds * 1000);
-  }
-
-  return null;
-};
-
 const isTransactionInsidePeriod = (
   transaction: Transaction,
   period: MonthAnalysisPeriod
 ): boolean => {
+  if (transaction.period_month) {
+    return transaction.period_month === `${period.year}-${String(period.month).padStart(2, '0')}`;
+  }
   const transactionDate = getTransactionDate(transaction);
 
   // Fallback para não esconder lançamentos antigos caso algum esteja sem data.
@@ -182,71 +122,27 @@ const isTransactionInsidePeriod = (
   );
 };
 
-const doesTransactionBelongToCategory = (
-  transactionCategory: string,
-  categoryName: string
-): boolean => {
-  const normalizedTransactionCategory =
-    normalizeText(transactionCategory || '');
-
-  const normalizedCategoryName =
-    normalizeText(categoryName || '');
-
-  if (normalizedTransactionCategory === normalizedCategoryName) {
-    return true;
-  }
-
-  const aliases = categoryAliases[normalizedCategoryName] || [];
-
-  return aliases.includes(normalizedTransactionCategory);
-};
-
-const getCategoryStatus = (
-  spent: number,
-  limit: number
-): CategoryStatus => {
-  if (limit <= 0) {
-    return 'sem_limite';
-  }
-
-  const percentage = (spent / limit) * 100;
-
-  if (percentage > financialRules.exceededPercentage) {
-    return 'excedido';
-  }
-
-  if (percentage >= financialRules.nearLimitPercentage) {
-    return 'proximo_limite';
-  }
-
-  if (percentage >= financialRules.attentionPercentage) {
-    return 'atencao';
-  }
-
-  return 'controlado';
-};
-
 const generateCategoryInsight = (
   categoryName: string,
   spent: number,
   limit: number,
+  remaining: number,
   status: CategoryStatus,
   period: MonthAnalysisPeriod
 ): string => {
   const formattedSpent = formatCurrency(spent);
   const formattedLimit = formatCurrency(limit);
-  const difference = Math.abs(spent - limit);
 
   if (status === 'sem_limite') {
     return `A categoria ${categoryName} ainda não possui um limite definido. Definir um limite ajuda o FinanceIQ a acompanhar melhor seus gastos e criar projeções educativas.`;
   }
 
-  if (Math.abs(spent - limit) <= 0.01) {
+  if (status === 'no_limite') {
     return `A categoria ${categoryName} atingiu exatamente o limite definido de ${formattedLimit}. Como ainda restam ${period.daysRemaining} dia(s) neste mês, vale acompanhar os próximos lançamentos com atenção para não passar do planejado.`;
   }
 
   if (status === 'excedido') {
-    return `A categoria ${categoryName} está ${formatCurrency(difference)} acima do limite planejado. Isso pode acontecer por necessidade ou imprevisto, mas acompanhar esse excesso ajuda a entender o impacto desse padrão ao longo do tempo.`;
+    return `A categoria ${categoryName} está ${formatCurrency(Math.abs(remaining))} acima do limite planejado. Isso pode acontecer por necessidade ou imprevisto, mas acompanhar esse excesso ajuda a entender o impacto desse padrão ao longo do tempo.`;
   }
 
   if (status === 'proximo_limite') {
@@ -267,23 +163,27 @@ export const categoryAnalysisService = {
     referenceDate: Date = new Date()
   ): AnalyzedCategory[] => {
     const period = getCurrentMonthPeriod(referenceDate);
+    const periodMonth = `${period.year}-${String(period.month).padStart(2, '0')}`;
+    const resolveCategory = createCategoryResolver(categories);
+    const linkedTransactions = new Map<Category, Transaction[]>();
+    for (const transaction of transactions) {
+      if (transaction.type !== 'outcome') continue;
+      const category = resolveCategory(transaction);
+      if (category) {
+        const linked = linkedTransactions.get(category) ?? [];
+        linked.push(transaction);
+        linkedTransactions.set(category, linked);
+      }
+    }
 
     const activeOutcomeCategories = categories.filter(
       category =>
-        category.is_active &&
+        isActiveCategory(category) &&
         category.type === 'outcome'
     );
 
     return activeOutcomeCategories.map((category) => {
-      const allLinkedTransactions = transactions.filter((transaction) => {
-        return (
-          transaction.type === 'outcome' &&
-          doesTransactionBelongToCategory(
-            transaction.category,
-            category.name
-          )
-        );
-      });
+      const allLinkedTransactions = linkedTransactions.get(category) ?? [];
 
       const monthlyTransactions = allLinkedTransactions.filter((transaction) => {
         return isTransactionInsidePeriod(
@@ -292,33 +192,21 @@ export const categoryAnalysisService = {
         );
       });
 
-      const spent = monthlyTransactions.reduce((total, transaction) => {
-        return total + Math.abs(Number(transaction.amount) || 0);
-      }, 0);
+      const spent = sumBudgetAmounts(monthlyTransactions.map(transaction =>
+        Math.abs(Number(transaction.amount) || 0)
+      ));
 
-      const limit = Number(category.monthly_limit) || 0;
+      const limit = getCategoryMonthlyLimit(category, periodMonth) ?? 0;
 
-      const rawPercentageUsed =
-        limit > 0
-          ? (spent / limit) * 100
-          : 0;
-
-      const percentageUsed =
-        limit > 0
-          ? Math.min(rawPercentageUsed, 100)
-          : 0;
-
-      const remaining = limit - spent;
-
-      const status = getCategoryStatus(
-        spent,
-        limit
-      );
+      const { remaining, percentage, status } = getCategoryBudgetUsage(spent, limit);
+      const rawPercentageUsed = percentage ?? 0;
+      const percentageUsed = Math.min(rawPercentageUsed, 100);
 
       const insight = generateCategoryInsight(
         category.name,
         spent,
         limit,
+        remaining,
         status,
         period
       );
@@ -332,6 +220,7 @@ export const categoryAnalysisService = {
 
       return {
         ...category,
+        monthly_limit: limit,
         spent,
         remaining,
         percentageUsed,
@@ -342,9 +231,9 @@ export const categoryAnalysisService = {
         monthlyTransactions,
         allLinkedTransactions,
         analysisPeriod: period,
-        limitReached: limit > 0 && spent >= limit,
-        limitExceeded: limit > 0 && spent > limit,
-        hasSavings: limit > 0 && spent < limit
+        limitReached: limit > 0 && remaining <= 0,
+        limitExceeded: limit > 0 && remaining < 0,
+        hasSavings: limit > 0 && remaining > 0
       };
     });
   },
@@ -352,17 +241,10 @@ export const categoryAnalysisService = {
   getSummary: (
     analyzedCategories: AnalyzedCategory[]
   ): CategorySummary => {
-    const totalSpent = analyzedCategories.reduce(
-      (total, category) => total + category.spent,
-      0
-    );
+    const totalSpent = sumBudgetAmounts(analyzedCategories.map(category => category.spent));
+    const totalLimit = sumBudgetAmounts(analyzedCategories.map(category => category.monthly_limit));
 
-    const totalLimit = analyzedCategories.reduce(
-      (total, category) => total + category.monthly_limit,
-      0
-    );
-
-    const totalRemaining = totalLimit - totalSpent;
+    const totalRemaining = getBudgetRemaining(totalLimit, totalSpent);
 
     const exceededCount = analyzedCategories.filter(
       category => category.status === 'excedido'
@@ -374,6 +256,9 @@ export const categoryAnalysisService = {
 
     const nearLimitCount = analyzedCategories.filter(
       category => category.status === 'proximo_limite'
+    ).length;
+    const atLimitCount = analyzedCategories.filter(
+      category => category.status === 'no_limite'
     ).length;
 
     const controlledCount = analyzedCategories.filter(
@@ -397,6 +282,7 @@ export const categoryAnalysisService = {
       exceededCount,
       attentionCount,
       nearLimitCount,
+      atLimitCount,
       controlledCount,
       highestSpentCategory
     };

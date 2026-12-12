@@ -9,6 +9,7 @@ import type {
 } from './reportAnalysisService';
 
 import type { CategoryStatus } from '../constants/financialRules';
+import { getMonthlyBudgetUsage } from './reportAnalysisService';
 
 interface ExportMonthlyReportOptions {
   userName?: string;
@@ -109,6 +110,7 @@ const getStatusLabel = (
     controlado: 'Controlado',
     atencao: 'Atenção',
     proximo_limite: 'Próximo do limite',
+    no_limite: 'No limite',
     excedido: 'Limite excedido',
     sem_limite: 'Sem limite'
   };
@@ -125,9 +127,7 @@ const getStatusClass = (
 const getRemainingLabel = (
   category: ReportCategoryItem
 ) => {
-  if (category.limit <= 0) {
-    return 'Sem limite definido';
-  }
+  if (category.remaining === null) return '—';
 
   if (category.remaining >= 0) {
     return `${formatCurrency(category.remaining)} restantes`;
@@ -139,9 +139,7 @@ const getRemainingLabel = (
 const getLimitUsage = (
   category: ReportCategoryItem
 ) => {
-  if (category.limit <= 0) {
-    return 'Sem limite';
-  }
+  if (category.limit === null || category.limit <= 0) return '—';
 
   return formatPercentage(category.percentageOfLimit);
 };
@@ -192,7 +190,9 @@ const renderCategoryRows = (
 
           <td>
             ${
-              category.limit > 0
+              category.limit === null
+                ? 'Limite sem histórico'
+                : category.limit > 0
                 ? formatCurrency(category.limit)
                 : 'Sem limite'
             }
@@ -215,7 +215,7 @@ const renderCategoryRows = (
 
           <td>
             <span class="status-pill ${getStatusClass(category.status)}">
-              ${getStatusLabel(category.status)}
+              ${category.limit === null ? 'Indisponível' : getStatusLabel(category.status)}
             </span>
           </td>
         </tr>
@@ -279,6 +279,7 @@ const buildReportHtml = (
 
   const balanceClass =
     getBalanceClass(report.balanceStatus);
+  const budget = getMonthlyBudgetUsage(report.totalOutcome, report.totalPlannedLimit, report.budgetHistoryUnavailable);
 
   const incomeWidth =
     getSafeProgress(report.incomePercentage);
@@ -659,9 +660,15 @@ const buildReportHtml = (
             color: #9A6B00;
           }
 
-          .status-proximo_limite {
+          .status-proximo_limite,
+          .status-no_limite {
             background: #FEF0D9;
             color: #B76300;
+          }
+
+          .summary-card .status-no_limite {
+            display: inline-block;
+            margin-top: 5px;
           }
 
           .status-excedido {
@@ -843,14 +850,18 @@ const buildReportHtml = (
 
                 <div class="summary-card">
                   <span>Planejado nas categorias</span>
-                  <strong>${formatCurrency(report.totalPlannedLimit)}</strong>
+                  <strong>${report.budgetHistoryUnavailable ? 'Indisponível' :
+                    report.totalPlannedLimit > 0 ? formatCurrency(report.totalPlannedLimit) : 'Sem limite'}</strong>
                   <small>
                     ${
-                      report.totalRemainingLimit >= 0
+                      report.budgetHistoryUnavailable || report.totalPlannedLimit <= 0
+                        ? '—'
+                        : report.totalRemainingLimit >= 0
                         ? `${formatCurrency(report.totalRemainingLimit)} restantes`
                         : `${formatCurrency(Math.abs(report.totalRemainingLimit))} acima`
                     }
                   </small>
+                  ${budget.status === 'no_limite' ? '<small class="status-pill status-no_limite">No limite</small>' : ''}
                 </div>
               </div>
             </section>

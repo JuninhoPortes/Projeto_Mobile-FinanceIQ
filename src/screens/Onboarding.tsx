@@ -1,3 +1,4 @@
+import { feedback } from '../components/feedback/feedbackStore';
 import React, { useState } from 'react';
 
 import {
@@ -5,8 +6,7 @@ import {
   Text,
   StyleSheet,
   SafeAreaView,
-  TouchableOpacity,
-  Alert
+  TouchableOpacity
 } from 'react-native';
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -49,7 +49,7 @@ export default function Onboarding({ navigation }: any) {
     } catch (error) {
       console.error('Erro ao finalizar onboarding:', error);
 
-      Alert.alert(
+      feedback.error(
         'Erro',
         'Não foi possível finalizar a introdução.'
       );

@@ -1,7 +1,8 @@
 import React from 'react';
+import { View } from 'react-native';
 
 import {
-  createBottomTabNavigator
+  BottomTabBar, createBottomTabNavigator
 } from '@react-navigation/bottom-tabs';
 
 import {
@@ -11,6 +12,8 @@ import {
 import {
   useSafeAreaInsets
 } from 'react-native-safe-area-context';
+import { useIsFocused } from '@react-navigation/native';
+import { SnackbarHost } from './components/feedback/Feedback';
 
 // Screens
 import Dashboard from './screens/Dashboard';
@@ -22,6 +25,7 @@ import Perfil from './screens/Perfil';
 const Tab = createBottomTabNavigator();
 
 export default function Routes() {
+  const isFocused = useIsFocused();
 
   const insets =
     useSafeAreaInsets();
@@ -29,6 +33,12 @@ export default function Routes() {
   return (
 
     <Tab.Navigator
+      tabBar={props => (
+        <View>
+          <SnackbarHost active={isFocused} aboveTabBar />
+          <BottomTabBar {...props} />
+        </View>
+      )}
       screenOptions={{
         headerShown: false,
 

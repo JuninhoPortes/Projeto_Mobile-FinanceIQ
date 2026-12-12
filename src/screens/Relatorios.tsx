@@ -1,3 +1,5 @@
+import { feedback } from '../components/feedback/feedbackStore';
+import { FeedbackNotice } from '../components/feedback/Feedback';
 import React, { useCallback, useState } from 'react';
 
 import {
@@ -7,8 +9,7 @@ import {
   ScrollView,
   SafeAreaView,
   TouchableOpacity,
-  ActivityIndicator,
-  Alert
+  ActivityIndicator
 } from 'react-native';
 
 import { MaterialCommunityIcons } from '@expo/vector-icons';
@@ -26,6 +27,7 @@ import {
 import {
   ReportSummary,
   ReportCategoryItem,
+  getMonthlyBudgetUsage,
   reportAnalysisService
 } from '../services/reportAnalysisService';
 
@@ -60,7 +62,7 @@ export default function Relatorios() {
 
   const [exportingPdf, setExportingPdf] = useState(false);
 
-  const loadReport = useCallback(async () => {
+  const loadReport = useCallback(async (isActive: () => boolean) => {
     try {
       setLoading(true);
 
@@ -68,7 +70,7 @@ export default function Relatorios() {
       const user = auth.currentUser;
 
       if (!user) {
-        Alert.alert(
+        feedback.error(
           'Usuário não autenticado',
           'Faça login novamente para carregar seus relatórios.'
         );
@@ -76,38 +78,42 @@ export default function Relatorios() {
         return;
       }
 
+      const period = periodService.getMonthPeriodFromDate(selectedPeriod.startDate);
       const [transactions, categories] =
         await Promise.all([
           transactionService.listByPeriod(
             user.uid,
-            selectedPeriod.periodMonth
+            period.periodMonth
           ),
-          categoryService.listAll(user.uid)
+          categoryService.listForPeriod(user.uid, period.periodMonth)
         ]);
 
       const generatedReport =
         reportAnalysisService.generateMonthlyReport(
           transactions,
           categories,
-          selectedPeriod
+          periodService.getMonthPeriodFromDate(period.startDate)
         );
 
-      setReport(generatedReport);
+      if (isActive()) setReport(generatedReport);
     } catch (error) {
+      if (!isActive()) return;
       console.error('Erro ao carregar relatório:', error);
 
-      Alert.alert(
+      feedback.error(
         'Erro',
         'Não foi possível carregar o relatório financeiro.'
       );
     } finally {
-      setLoading(false);
+      if (isActive()) setLoading(false);
     }
   }, [selectedPeriod]);
 
   useFocusEffect(
     useCallback(() => {
-      loadReport();
+      let active = true;
+      loadReport(() => active);
+      return () => { active = false; };
     }, [loadReport])
   );
 
@@ -129,8 +135,8 @@ export default function Relatorios() {
     );
   };
   const handleExportPdf = async () => {
-  if (!report) {
-    Alert.alert(
+  if (!report || loading || report.period.periodMonth !== selectedPeriod.periodMonth) {
+    feedback.info(
       'Relatório indisponível',
       'Aguarde o carregamento dos dados antes de emitir o PDF.'
     );
@@ -158,7 +164,7 @@ export default function Relatorios() {
       );
 
     if (result.cancelled) {
-      Alert.alert(
+      feedback.info(
         'Exportação cancelada',
         'Nenhuma pasta foi selecionada para salvar o relatório.'
       );
@@ -167,7 +173,7 @@ export default function Relatorios() {
     }
 
     if (result.saved) {
-      Alert.alert(
+      feedback.success(
         'Relatório salvo',
         `O arquivo ${result.fileName} foi salvo no dispositivo.`
       );
@@ -175,7 +181,7 @@ export default function Relatorios() {
   } catch (error) {
     console.error('Erro ao exportar relatório em PDF:', error);
 
-    Alert.alert(
+    feedback.error(
       'Erro ao gerar PDF',
       'Não foi possível emitir o relatório em PDF. Tente novamente em alguns instantes.'
     );
@@ -296,7 +302,7 @@ export default function Relatorios() {
             Gerando relatório...
           </Text>
         </View>
-      ) : report ? (
+      ) : report?.period.periodMonth === selectedPeriod.periodMonth ? (
         <ScrollView
           showsVerticalScrollIndicator={false}
           contentContainerStyle={styles.scrollContent}
@@ -336,6 +342,7 @@ interface ReportOverviewProps {
 const ReportOverview = ({
   report
 }: ReportOverviewProps) => {
+  const budget = getMonthlyBudgetUsage(report.totalOutcome, report.totalPlannedLimit, report.budgetHistoryUnavailable);
   return (
     <View style={styles.overviewCard}>
       <View style={styles.overviewHeader}>
@@ -389,6 +396,10 @@ const ReportOverview = ({
         Saldo do período
       </Text>
 
+      {budget.status === 'no_limite' && (
+        <Text style={styles.budgetAtLimit}>Orçamento · No limite</Text>
+      )}
+
       <View style={styles.overviewGrid}>
         <MetricCard
           label="Entradas"
@@ -406,17 +417,22 @@ const ReportOverview = ({
 
         <MetricCard
           label="Planejado"
-          value={formatCurrency(report.totalPlannedLimit)}
+          value={report.budgetHistoryUnavailable
+            ? 'Indisponível'
+            : report.totalPlannedLimit > 0 ? formatCurrency(report.totalPlannedLimit) : 'Sem limite'}
           icon="target"
           variant="neutral"
         />
 
         <MetricCard
           label="Restante"
-          value={formatCurrency(report.totalRemainingLimit)}
+          value={!report.budgetHistoryUnavailable && report.totalPlannedLimit > 0
+            ? formatCurrency(report.totalRemainingLimit) : '—'}
           icon="wallet-outline"
           variant={
-            report.totalRemainingLimit >= 0
+            report.budgetHistoryUnavailable || report.totalPlannedLimit <= 0
+              ? 'neutral'
+              : report.totalRemainingLimit >= 0
               ? 'income'
               : 'outcome'
           }
@@ -570,6 +586,9 @@ interface FinancialInsightCardProps {
 const FinancialInsightCard = ({
   report
 }: FinancialInsightCardProps) => {
+  if (report.budgetHistoryUnavailable) {
+    return <FeedbackNotice tone="warning" title={report.insightTitle}>{report.insightMessage}</FeedbackNotice>;
+  }
   return (
     <View style={styles.insightCard}>
       <View style={styles.insightIconBox}>
@@ -642,7 +661,7 @@ const TopCategoriesSection = ({
       ) : (
         topCategories.map((category, index) => (
           <CategoryReportRow
-            key={category.name}
+            key={category.key}
             category={category}
             position={index + 1}
           />
@@ -717,6 +736,11 @@ const CategoryReportRow = ({
             {category.transactionsCount} lançamento(s)
           </Text>
         </View>
+        <Text style={styles.categoryRowSmallText}>
+          {category.limit === null ? 'Limite sem histórico' : category.limit > 0
+            ? `${formatPercentage(category.percentageOfLimit)} de ${formatCurrency(category.limit)} · ${categoryStatusLabels[category.status]}`
+            : 'Sem limite definido'}
+        </Text>
       </View>
     </View>
   );
@@ -857,6 +881,10 @@ const getStatusColor = (
 ) => {
   if (status === 'excedido') {
     return '#E74C3C';
+  }
+
+  if (status === 'no_limite') {
+    return '#B76300';
   }
 
   if (status === 'proximo_limite') {
@@ -1072,6 +1100,17 @@ const styles = StyleSheet.create({
     marginBottom: 16
   },
 
+  budgetAtLimit: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#FEF0D9',
+    color: '#854600',
+    fontWeight: '700',
+    fontSize: 12,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    marginTop: 10
+  },
   overviewGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',

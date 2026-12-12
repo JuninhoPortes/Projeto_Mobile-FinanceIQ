@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Keyboard, Modal, Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Keyboard, Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useIsFocused } from '@react-navigation/native';
 import { acquireReceiptDocument, releaseReceiptDocument } from '../services/receiptAcquisitionService';
 import { receiptAnalysisMode, receiptAnalysisService } from '../services/receiptAnalysisService';
 import type { ReceiptAnalysisContext, ReceiptAnalysisResult, ReceiptDocument, ReceiptSource } from '../types/receipt';
+import { FeedbackModal as Modal, FeedbackNotice } from './feedback/Feedback';
 
 interface ReceiptImportSectionProps {
   categories: ReceiptAnalysisContext['categories'];
@@ -147,6 +148,10 @@ export default function ReceiptImportSection(props: ReceiptImportSectionProps) {
                   ? 'Análise indisponível neste ambiente. Continue preenchendo manualmente.'
                   : 'Selecione JPG/JPEG, PNG ou PDF de até 10 MB. A análise retorna dados simulados e pode substituir campos preenchidos. Nenhum documento será enviado a serviços externos.';
 
+  const hasAnalysis = status === 'success' || status === 'partial';
+  const hasError = status === 'error' || status === 'rejected' || status === 'inconclusive';
+  const noticeTone = hasError ? 'error' : status === 'partial' ? 'warning' : 'info';
+
   return (
     <>
       <TouchableOpacity
@@ -163,19 +168,19 @@ export default function ReceiptImportSection(props: ReceiptImportSectionProps) {
         <Text style={styles.buttonText}>Importar nota fiscal</Text>
       </TouchableOpacity>
 
-      {(status === 'success' || status === 'partial' || status === 'rejected' || status === 'inconclusive' || status === 'error') && (
-        <Text style={styles.formNotice} accessibilityLiveRegion="polite">
-          {status === 'error' || status === 'rejected' || status === 'inconclusive' ? errorMessage
+      {(hasAnalysis || hasError) && (
+        <FeedbackNotice tone={noticeTone}>
+          {hasError ? errorMessage
             : analysisIsSimulated
               ? status === 'partial' ? 'Leitura parcial simulada. Revise os campos antes de salvar.' : 'Dados simulados preenchidos. Revise antes de salvar.'
               : analysisMessage}
-        </Text>
+        </FeedbackNotice>
       )}
-      {(status === 'success' || status === 'partial') && identifiedDate !== '' && (
-        <Text style={styles.formNotice}>
+      {hasAnalysis && identifiedDate !== '' && (
+        <FeedbackNotice>
           {analysisIsSimulated ? 'Data demonstrativa' : 'Data identificada no documento'}: {identifiedDate.split('-').reverse().join('/')}.
           {' '}Informação para conferência; a data do lançamento foi preservada.
-        </Text>
+        </FeedbackNotice>
       )}
 
       <Modal
@@ -212,9 +217,9 @@ export default function ReceiptImportSection(props: ReceiptImportSectionProps) {
                 <Text style={styles.buttonText}>Escolher arquivo</Text>
               </TouchableOpacity>
 
-              <Text style={styles.notice} accessibilityLiveRegion="polite">
+              <FeedbackNotice tone={noticeTone}>
                 {notice}
-              </Text>
+              </FeedbackNotice>
 
               {status === 'analyzing' && (
                 <ActivityIndicator color="#1B365D" accessibilityLabel={receiptAnalysisMode === 'backend-real' ? 'Analisando nota fiscal' : 'Analisando nota fiscal, simulação'} />
@@ -318,12 +323,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 19,
     marginVertical: 8
-  },
-  formNotice: {
-    color: '#7D6608',
-    fontSize: 12,
-    lineHeight: 17,
-    marginBottom: 12
   },
   cancelButton: {
     padding: 12,

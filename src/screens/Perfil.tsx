@@ -1,3 +1,4 @@
+import { feedback } from '../components/feedback/feedbackStore';
 import React, {
   useState,
   useCallback
@@ -10,8 +11,7 @@ import {
   ScrollView,
   SafeAreaView,
   TouchableOpacity,
-  Switch,
-  Alert
+  Switch
 } from 'react-native';
 
 import { MaterialCommunityIcons } from '@expo/vector-icons';
@@ -101,7 +101,7 @@ export default function Perfil({ navigation }: any) {
   // =========================
   const handleLogout = async () => {
 
-    Alert.alert(
+    feedback.confirm(
       'Sair da Conta',
       'Deseja realmente sair?',
       [
@@ -123,6 +123,7 @@ export default function Perfil({ navigation }: any) {
               setSalaryTransaction(null);
 
               await signOut(auth);
+              feedback.clearMessages();
 
               navigation.reset({
                 index: 0,
@@ -140,7 +141,7 @@ export default function Perfil({ navigation }: any) {
                 error
               );
 
-              Alert.alert(
+              feedback.error(
                 'Erro',
                 'Não foi possível encerrar a sessão.'
               );

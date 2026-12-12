@@ -1,3 +1,5 @@
+import { feedback } from '../components/feedback/feedbackStore';
+import { FeedbackModal as Modal, FieldError } from '../components/feedback/Feedback';
 import React, { useCallback, useState } from 'react';
 
 import {
@@ -8,8 +10,6 @@ import {
   SafeAreaView,
   TouchableOpacity,
   ActivityIndicator,
-  Alert,
-  Modal,
   TextInput
 } from 'react-native';
 
@@ -19,6 +19,7 @@ import { getAuth } from 'firebase/auth';
 
 import { categoryService } from '../database/categoryService';
 import { transactionService } from '../database/transactionService';
+import { periodService } from '../services/periodService';
 
 import {
   AnalyzedCategory,
@@ -59,6 +60,7 @@ export default function Categorias() {
   const [loading, setLoading] = useState(true);
 
   const [addModalVisible, setAddModalVisible] = useState(false);
+  const [fieldError, setFieldError] = useState<{ field: 'name' | 'limit'; message: string }>();
   const [detailModalVisible, setDetailModalVisible] = useState(false);
 
   const [editLimitModalVisible, setEditLimitModalVisible] = useState(false);
@@ -83,7 +85,7 @@ export default function Categorias() {
       const user = auth.currentUser;
 
       if (!user) {
-        Alert.alert(
+        feedback.error(
           'Usuário não autenticado',
           'Faça login novamente para carregar suas categorias.'
         );
@@ -91,15 +93,18 @@ export default function Categorias() {
         return;
       }
 
+      const referenceDate = new Date();
+      const month = periodService.getPeriodMonthFromDate(referenceDate);
       const [userCategories, transactions] = await Promise.all([
-        categoryService.listAll(user.uid),
-        transactionService.listAll(user.uid)
+        categoryService.listForPeriod(user.uid, month),
+        transactionService.listAll(user.uid, month)
       ]);
 
       const analyzedCategories =
         categoryAnalysisService.analyzeCategories(
           userCategories,
-          transactions
+          transactions,
+          referenceDate
         );
 
       const categorySummary =
@@ -110,7 +115,7 @@ export default function Categorias() {
     } catch (error) {
       console.error('Erro ao carregar categorias:', error);
 
-      Alert.alert(
+      feedback.error(
         'Erro',
         'Não foi possível carregar as categorias financeiras.'
       );
@@ -138,6 +143,7 @@ export default function Categorias() {
   const openEditLimitForCategory = (
     category: AnalyzedCategory
   ) => {
+    setFieldError(undefined);
     setSelectedCategory(category);
 
     setEditLimitValue(
@@ -198,7 +204,7 @@ export default function Categorias() {
       const user = auth.currentUser;
 
       if (!user) {
-        Alert.alert(
+        feedback.error(
           'Usuário não autenticado',
           'Faça login novamente para cadastrar uma categoria.'
         );
@@ -209,10 +215,7 @@ export default function Categorias() {
       const name = newCategoryName.trim();
 
       if (!name) {
-        Alert.alert(
-          'Nome obrigatório',
-          'Informe o nome da nova categoria.'
-        );
+        setFieldError({ field: 'name', message: 'Informe o nome da nova categoria.' });
 
         return;
       }
@@ -220,10 +223,7 @@ export default function Categorias() {
       const monthlyLimit = parseCurrencyInput(newCategoryLimit);
 
       if (Number.isNaN(monthlyLimit) || monthlyLimit < 0) {
-        Alert.alert(
-          'Limite inválido',
-          'Informe um limite mensal válido para a categoria.'
-        );
+        setFieldError({ field: 'limit', message: 'Informe um limite mensal válido para a categoria.' });
 
         return;
       }
@@ -245,14 +245,14 @@ export default function Categorias() {
 
       await loadCategories();
 
-      Alert.alert(
+      feedback.success(
         'Categoria criada',
         'A nova categoria foi salva com sucesso.'
       );
     } catch (error: any) {
       console.error('Erro ao criar categoria:', error);
 
-      Alert.alert(
+      feedback.error(
         'Erro',
         error?.message || 'Não foi possível criar a categoria.'
       );
@@ -261,8 +261,9 @@ export default function Categorias() {
 
   const handleUpdateCategoryLimit = async () => {
     try {
-      if (!selectedCategory?.id) {
-        Alert.alert(
+      const user = getAuth().currentUser;
+      if (!selectedCategory?.id || !user) {
+        feedback.error(
           'Erro',
           'Categoria não encontrada.'
         );
@@ -273,15 +274,13 @@ export default function Categorias() {
       const monthlyLimit = parseCurrencyInput(editLimitValue);
 
       if (Number.isNaN(monthlyLimit) || monthlyLimit < 0) {
-        Alert.alert(
-          'Limite inválido',
-          'Informe um limite mensal válido para a categoria.'
-        );
+        setFieldError({ field: 'limit', message: 'Informe um limite mensal válido para a categoria.' });
 
         return;
       }
 
       await categoryService.updateMonthlyLimit(
+        user.uid,
         selectedCategory.id,
         monthlyLimit
       );
@@ -292,26 +291,27 @@ export default function Categorias() {
 
       await loadCategories();
 
-      Alert.alert(
+      feedback.success(
         'Limite atualizado',
-        'O limite mensal da categoria foi atualizado com sucesso.'
+        'O novo valor vale para todo o mês atual e para os meses seguintes até a próxima alteração.'
       );
     } catch (error) {
       console.error('Erro ao atualizar limite da categoria:', error);
 
-      Alert.alert(
+      feedback.error(
         'Erro',
         'Não foi possível atualizar o limite mensal da categoria.'
       );
     }
   };
 
-  const handleDeleteCategory = async (
+  const handleArchiveCategory = async (
     category: AnalyzedCategory
   ) => {
     try {
-      if (!category.id) {
-        Alert.alert(
+      const user = getAuth().currentUser;
+      if (!category.id || !user) {
+        feedback.error(
           'Erro',
           'Categoria não encontrada.'
         );
@@ -320,15 +320,15 @@ export default function Categorias() {
       }
 
       if (category.is_default) {
-        Alert.alert(
+        feedback.notice(
           'Categoria padrão',
-          'Essa categoria faz parte da estrutura inicial do FinanceIQ e não pode ser excluída.'
+          'Essa categoria faz parte da estrutura inicial do FinanceIQ e não pode ser arquivada.'
         );
 
         return;
       }
 
-      await categoryService.remove(category.id);
+      await categoryService.remove(user.uid, category.id);
 
       setDetailModalVisible(false);
       setEditLimitModalVisible(false);
@@ -338,19 +338,28 @@ export default function Categorias() {
 
       await loadCategories();
 
-      Alert.alert(
-        'Categoria excluída',
-        'A categoria foi excluída com sucesso. Seus lançamentos anteriores foram mantidos.'
+      feedback.success(
+        'Categoria arquivada',
+        'A categoria saiu das opções para novos lançamentos. Seus lançamentos anteriores foram mantidos.'
       );
     } catch (error) {
-      console.error('Erro ao excluir categoria:', error);
+      console.error('Erro ao arquivar categoria:', error);
 
-      Alert.alert(
+      feedback.error(
         'Erro',
-        'Não foi possível excluir a categoria.'
+        'Não foi possível arquivar a categoria.'
       );
     }
   };
+
+  const confirmArchive = (category: AnalyzedCategory) => feedback.confirm(
+    'Arquivar categoria',
+    `${category.name} deixará de aparecer em novos lançamentos. O histórico será preservado.`,
+    [
+      { text: 'Cancelar', style: 'cancel' },
+      { text: 'Arquivar', style: 'destructive', onPress: () => handleArchiveCategory(category) }
+    ]
+  );
 
   return (
     <SafeAreaView style={styles.container}>
@@ -361,7 +370,7 @@ export default function Categorias() {
 
         <TouchableOpacity
           style={styles.addButton}
-          onPress={() => setAddModalVisible(true)}
+          onPress={() => { setFieldError(undefined); setAddModalVisible(true); }}
         >
           <MaterialCommunityIcons
             name="plus"
@@ -434,12 +443,10 @@ export default function Categorias() {
         visible={addModalVisible}
         name={newCategoryName}
         limit={newCategoryLimit}
-        onChangeName={setNewCategoryName}
-        onChangeLimit={(value) =>
-          setNewCategoryLimit(
-            formatMoneyInput(value)
-          )
-        }
+        nameError={fieldError?.field === 'name' ? fieldError.message : undefined}
+        limitError={fieldError?.field === 'limit' ? fieldError.message : undefined}
+        onChangeName={value => { setNewCategoryName(value); setFieldError(undefined); }}
+        onChangeLimit={value => { setNewCategoryLimit(formatMoneyInput(value)); setFieldError(undefined); }}
         onClose={() => {
           resetAddForm();
           setAddModalVisible(false);
@@ -454,7 +461,7 @@ export default function Categorias() {
         onEditLimit={openEditLimitModal}
         onDeleteCategory={() => {
           if (selectedCategory) {
-            handleDeleteCategory(selectedCategory);
+            confirmArchive(selectedCategory);
           }
         }}
       />
@@ -463,11 +470,8 @@ export default function Categorias() {
         visible={editLimitModalVisible}
         category={selectedCategory}
         limit={editLimitValue}
-        onChangeLimit={(value) =>
-          setEditLimitValue(
-            formatMoneyInput(value)
-          )
-        }
+        limitError={fieldError?.field === 'limit' ? fieldError.message : undefined}
+        onChangeLimit={value => { setEditLimitValue(formatMoneyInput(value)); setFieldError(undefined); }}
         onClose={closeEditLimitModal}
         onSave={handleUpdateCategoryLimit}
       />
@@ -483,7 +487,7 @@ export default function Categorias() {
         }}
         onDelete={() => {
           if (optionsCategory) {
-            handleDeleteCategory(optionsCategory);
+            confirmArchive(optionsCategory);
           }
         }}
       />
@@ -514,7 +518,7 @@ const SummaryCard = ({ summary }: SummaryCardProps) => {
           </Text>
 
           <Text style={styles.summarySubtitle}>
-            Visão geral das categorias de despesa.
+            Visão geral das categorias de despesa ativas.
           </Text>
         </View>
 
@@ -588,7 +592,7 @@ const SummaryCard = ({ summary }: SummaryCardProps) => {
 
         <View style={styles.smallBadge}>
           <Text style={styles.smallBadgeText}>
-            {summary.attentionCount + summary.nearLimitCount} em atenção
+            {summary.attentionCount + summary.nearLimitCount + summary.atLimitCount} em atenção
           </Text>
         </View>
 
@@ -708,6 +712,8 @@ interface AddCategoryModalProps {
   visible: boolean;
   name: string;
   limit: string;
+  nameError?: string;
+  limitError?: string;
   onChangeName: (value: string) => void;
   onChangeLimit: (value: string) => void;
   onClose: () => void;
@@ -718,6 +724,8 @@ const AddCategoryModal = ({
   visible,
   name,
   limit,
+  nameError,
+  limitError,
   onChangeName,
   onChangeLimit,
   onClose,
@@ -750,6 +758,7 @@ const AddCategoryModal = ({
             value={name}
             onChangeText={onChangeName}
           />
+          <FieldError message={nameError} />
 
           <Text style={styles.inputLabel}>
             Limite mensal
@@ -762,6 +771,7 @@ const AddCategoryModal = ({
             onChangeText={onChangeLimit}
             keyboardType="numeric"
           />
+          <FieldError message={limitError} />
 
           <View style={styles.modalActions}>
             <TouchableOpacity
@@ -999,6 +1009,7 @@ interface EditLimitModalProps {
   visible: boolean;
   category: AnalyzedCategory | null;
   limit: string;
+  limitError?: string;
   onChangeLimit: (value: string) => void;
   onClose: () => void;
   onSave: () => void;
@@ -1008,6 +1019,7 @@ const EditLimitModal = ({
   visible,
   category,
   limit,
+  limitError,
   onChangeLimit,
   onClose,
   onSave
@@ -1044,6 +1056,7 @@ const EditLimitModal = ({
             onChangeText={onChangeLimit}
             keyboardType="numeric"
           />
+          <FieldError message={limitError} />
 
           <View style={styles.modalActions}>
             <TouchableOpacity
@@ -1148,11 +1161,11 @@ const CategoryOptionsModal = ({
 
               <View style={styles.optionTextBox}>
                 <Text style={styles.optionTitleDanger}>
-                  Excluir categoria
+                  Arquivar categoria
                 </Text>
 
                 <Text style={styles.optionDescription}>
-                  Remover esta categoria sem apagar os lançamentos antigos.
+                  Ocultar esta categoria ao cadastrar novos lançamentos.
                 </Text>
               </View>
             </TouchableOpacity>
@@ -1165,7 +1178,7 @@ const CategoryOptionsModal = ({
               />
 
               <Text style={styles.optionLockedText}>
-                Categoria padrão do FinanceIQ. Ela pode ser editada, mas não excluída.
+                Categoria padrão do FinanceIQ. O limite pode ser editado.
               </Text>
             </View>
           )}
@@ -1192,7 +1205,7 @@ const getStatusColor = (
     return '#E74C3C';
   }
 
-  if (status === 'proximo_limite') {
+  if (status === 'proximo_limite' || status === 'no_limite') {
     return '#F39C12';
   }
 
@@ -1208,7 +1221,7 @@ const getStatusBadgeStyle = (status: CategoryStatus) => {
     return styles.statusExceeded;
   }
 
-  if (status === 'proximo_limite') {
+  if (status === 'proximo_limite' || status === 'no_limite') {
     return styles.statusNearLimit;
   }
 
@@ -1224,7 +1237,7 @@ const getStatusBadgeTextStyle = (status: CategoryStatus) => {
     return styles.statusExceededText;
   }
 
-  if (status === 'proximo_limite') {
+  if (status === 'proximo_limite' || status === 'no_limite') {
     return styles.statusNearLimitText;
   }
 

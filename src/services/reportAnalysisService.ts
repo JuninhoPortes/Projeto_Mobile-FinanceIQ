@@ -4,14 +4,20 @@ import type { MonthPeriod } from './periodService';
 
 import {
   CategoryStatus,
-  financialRules
+  createCategoryResolver,
+  getBudgetRemaining,
+  getBudgetUsagePercentage,
+  getCategoryBudgetUsage,
+  getCategoryMonthlyLimit,
+  sumBudgetAmounts
 } from '../constants/financialRules';
 
 export interface ReportCategoryItem {
+  key: string;
   name: string;
   amount: number;
-  limit: number;
-  remaining: number;
+  limit: number | null;
+  remaining: number | null;
   percentageOfExpenses: number;
   percentageOfLimit: number;
   status: CategoryStatus;
@@ -27,6 +33,7 @@ export interface ReportSummary {
   balance: number;
   totalPlannedLimit: number;
   totalRemainingLimit: number;
+  budgetHistoryUnavailable: boolean;
   incomeTransactionsCount: number;
   outcomeTransactionsCount: number;
   totalTransactionsCount: number;
@@ -39,14 +46,6 @@ export interface ReportSummary {
   balanceStatus: 'positivo' | 'negativo' | 'neutro';
 }
 
-const normalizeText = (value: string) => {
-  return value
-    .trim()
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-};
-
 const formatCurrency = (value: number) => {
   return value.toLocaleString('pt-BR', {
     style: 'currency',
@@ -54,75 +53,82 @@ const formatCurrency = (value: number) => {
   });
 };
 
-const getCategoryStatus = (
-  spent: number,
-  limit: number
-): CategoryStatus => {
-  if (limit <= 0) {
-    return 'sem_limite';
-  }
-
-  const percentage = (spent / limit) * 100;
-
-  if (percentage > financialRules.exceededPercentage) {
-    return 'excedido';
-  }
-
-  if (percentage >= financialRules.nearLimitPercentage) {
-    return 'proximo_limite';
-  }
-
-  if (percentage >= financialRules.attentionPercentage) {
-    return 'atencao';
-  }
-
-  return 'controlado';
+const monthlyBudgetMessages = {
+  historico_incompleto: 'Parte dos limites desta competência não está registrada. Os indicadores do orçamento total estão indisponíveis.',
+  sem_despesas: 'Ainda não há despesas registradas no período.',
+  sem_orcamento: 'O período está sem orçamento definido. Configure limites nas categorias de despesa para acompanhar o orçamento mensal.',
+  dentro_do_planejado: 'Menos da metade do orçamento mensal foi utilizada.',
+  em_acompanhamento: 'Você já utilizou pelo menos metade do orçamento mensal.',
+  proximo_do_limite: 'O orçamento mensal está próximo de atingir o limite planejado.',
+  no_limite: 'As despesas atingiram o limite do orçamento mensal.',
+  excedido: 'As despesas ultrapassaram o orçamento mensal planejado.'
 };
 
-const findCategoryByName = (
-  categories: Category[],
-  categoryName: string
-) => {
-  const normalizedCategoryName =
-    normalizeText(categoryName || '');
+export type MonthlyBudgetStatus = keyof typeof monthlyBudgetMessages;
 
-  return categories.find((category) => {
-    return (
-      category.type === 'outcome' &&
-      normalizeText(category.name) === normalizedCategoryName
-    );
-  });
+export const getMonthlyBudgetUsage = (
+  totalOutcome: number,
+  totalPlannedLimit: number,
+  budgetHistoryUnavailable = false
+) => {
+  if (budgetHistoryUnavailable) {
+    return { status: 'historico_incompleto' as const, percentage: null, message: monthlyBudgetMessages.historico_incompleto };
+  }
+
+  const percentage = getBudgetUsagePercentage(totalOutcome, totalPlannedLimit);
+  const remaining = getBudgetRemaining(totalPlannedLimit, totalOutcome);
+
+  let status: MonthlyBudgetStatus;
+
+  if (totalOutcome === 0) {
+    status = 'sem_despesas';
+  } else if (percentage === null) {
+    status = 'sem_orcamento';
+  } else if (remaining < 0) {
+    status = 'excedido';
+  } else if (remaining === 0) {
+    status = 'no_limite';
+  } else if (percentage < 50) {
+    status = 'dentro_do_planejado';
+  } else if (percentage < 75) {
+    status = 'em_acompanhamento';
+  } else {
+    status = 'proximo_do_limite';
+  }
+
+  return {
+    status,
+    percentage,
+    message: monthlyBudgetMessages[status]
+  };
 };
 
 const groupOutcomeTransactionsByCategory = (
   transactions: Transaction[],
-  categories: Category[]
+  categories: Category[],
+  limits: Map<Category, number | null>
 ): ReportCategoryItem[] => {
   const groupedCategories = new Map<string, ReportCategoryItem>();
+  const resolveCategory = createCategoryResolver(categories);
 
-  const outcomeTransactions = transactions.filter(
-    transaction => transaction.type === 'outcome'
-  );
-
-  outcomeTransactions.forEach((transaction) => {
+  transactions.forEach(transaction => {
     const categoryName =
       transaction.category || 'Outros';
 
-    const category =
-      findCategoryByName(categories, categoryName);
-
-    const current =
-      groupedCategories.get(categoryName);
+    const category = resolveCategory(transaction);
+    const categoryId = transaction.category_id ?? category?.id;
+    const key = categoryId ? 'id:' + categoryId : 'name:' + categoryName;
+    const current = groupedCategories.get(key);
 
     const amount =
       Math.abs(Number(transaction.amount) || 0);
 
     if (current) {
       groupedCategories.set(
-        categoryName,
+        key,
         {
           ...current,
-          amount: current.amount + amount,
+          amount: sumBudgetAmounts([current.amount, amount]),
           transactionsCount: current.transactionsCount + 1
         }
       );
@@ -131,40 +137,32 @@ const groupOutcomeTransactionsByCategory = (
     }
 
     groupedCategories.set(
-      categoryName,
+      key,
       {
+        key,
         name: categoryName,
         amount,
-        limit: Number(category?.monthly_limit) || 0,
-        remaining: 0,
+        limit: category ? limits.get(category) ?? null : null,
+        remaining: null,
         percentageOfExpenses: 0,
         percentageOfLimit: 0,
         status: 'sem_limite',
         transactionsCount: 1,
-        color: category?.color || '#1B365D',
-        icon: category?.icon || 'tag'
+        color: transaction.category_snapshot?.color || category?.color || '#1B365D',
+        icon: transaction.category_snapshot?.icon || category?.icon || 'tag'
       }
     );
   });
 
   return Array.from(groupedCategories.values())
     .map((category) => {
-      const percentageOfLimit =
-        category.limit > 0
-          ? Math.min((category.amount / category.limit) * 100, 100)
-          : 0;
-
-      const remaining =
-        category.limit - category.amount;
+      const usage = getCategoryBudgetUsage(category.amount, category.limit ?? 0);
 
       return {
         ...category,
-        remaining,
-        percentageOfLimit,
-        status: getCategoryStatus(
-          category.amount,
-          category.limit
-        )
+        remaining: usage.percentage === null ? null : usage.remaining,
+        percentageOfLimit: usage.percentage ?? 0,
+        status: usage.status
       };
     })
     .sort((a, b) => b.amount - a.amount);
@@ -190,6 +188,7 @@ const completeCategoryPercentages = (
 const generateReportInsight = (
   summary: {
     period: MonthPeriod;
+    budgetHistoryUnavailable: boolean;
     totalIncome: number;
     totalOutcome: number;
     balance: number;
@@ -197,8 +196,22 @@ const generateReportInsight = (
     totalRemainingLimit: number;
     biggestExpenseCategory?: ReportCategoryItem;
     exceededCategoriesCount: number;
+    atLimitCategoriesCount: number;
   }
 ) => {
+  const budget = getMonthlyBudgetUsage(
+    summary.totalOutcome,
+    summary.totalPlannedLimit,
+    summary.budgetHistoryUnavailable
+  );
+
+  if (budget.status === 'historico_incompleto') {
+    return {
+      title: 'Histórico de limites incompleto',
+      message: budget.message
+    };
+  }
+
   const periodText = summary.period.isCurrentMonth
     ? 'até agora neste mês'
     : `em ${summary.period.label}`;
@@ -215,29 +228,31 @@ const generateReportInsight = (
     };
   }
 
-  if (
-    summary.balance > 0 &&
-    summary.totalPlannedLimit > 0 &&
-    summary.totalRemainingLimit > 0
-  ) {
+  const remainingMessage =
+    budget.percentage !== null &&
+    budget.percentage > 0 &&
+    budget.percentage < 100
+      ? ` Restam ${formatCurrency(summary.totalRemainingLimit)} no orçamento do mês.`
+      : '';
+  const categoryMessage =
+    summary.exceededCategoriesCount === 1
+      ? ' Uma categoria ultrapassou o próprio limite mensal.'
+      : summary.exceededCategoriesCount > 1
+        ? ` ${summary.exceededCategoriesCount} categorias ultrapassaram seus limites mensais individuais.`
+        : '';
+  const atLimitCategoryMessage = summary.atLimitCategoriesCount === 1
+    ? ' Uma categoria atingiu o próprio limite mensal.'
+    : summary.atLimitCategoriesCount > 1
+      ? ` ${summary.atLimitCategoriesCount} categorias atingiram seus limites mensais individuais.`
+      : '';
+  const budgetFeedback = budget.message + remainingMessage + atLimitCategoryMessage + categoryMessage;
+
+  if (summary.balance > 0) {
     return {
       title: 'Resultado positivo no período',
       message:
         `Seu saldo ficou positivo ${periodText}, com uma sobra de ${formatCurrency(summary.balance)} entre entradas e saídas. ` +
-        `Além disso, suas despesas ficaram ${formatCurrency(summary.totalRemainingLimit)} abaixo do total planejado para as categorias. ` +
-        `Esse é um ótimo sinal de controle: pequenas sobras, quando aparecem com frequência, podem fortalecer sua reserva financeira e abrir espaço para novos objetivos.`
-    };
-  }
-
-  if (
-    summary.balance > 0 &&
-    summary.exceededCategoriesCount > 0
-  ) {
-    return {
-      title: 'Saldo positivo, mas com pontos de atenção',
-      message:
-        `Seu saldo ficou positivo ${periodText}, o que é uma boa notícia. ` +
-        `Mesmo assim, algumas categorias passaram do limite definido. Isso não significa necessariamente um problema, mas mostra onde vale observar melhor nos próximos períodos para manter o equilíbrio.`
+        budgetFeedback
     };
   }
 
@@ -246,7 +261,7 @@ const generateReportInsight = (
       title: 'Atenção ao equilíbrio do período',
       message:
         `As saídas ficaram acima das entradas ${periodText}, gerando um saldo negativo de ${formatCurrency(Math.abs(summary.balance))}. ` +
-        `Isso pode acontecer por imprevistos ou gastos necessários, mas acompanhar as categorias com maior peso pode ajudar você a recuperar o equilíbrio aos poucos.`
+        budgetFeedback
     };
   }
 
@@ -255,14 +270,13 @@ const generateReportInsight = (
       title: 'Categoria de maior impacto',
       message:
         `A categoria que mais pesou ${periodText} foi ${summary.biggestExpenseCategory.name}, com ${formatCurrency(summary.biggestExpenseCategory.amount)} registrados. ` +
-        `Observar as categorias com maior participação ajuda a entender melhor para onde o dinheiro está indo e facilita decisões mais conscientes.`
+        budgetFeedback
     };
   }
 
   return {
     title: 'Período equilibrado',
-    message:
-      `O período analisado ficou equilibrado. Continue registrando suas movimentações para que o FinanceIQ consiga mostrar padrões, excessos e oportunidades de economia com mais clareza.`
+    message: budgetFeedback
   };
 };
 
@@ -272,34 +286,37 @@ export const reportAnalysisService = {
     categories: Category[],
     period: MonthPeriod
   ): ReportSummary => {
-    const incomeTransactions = transactions.filter(
+    const periodTransactions = transactions.filter(transaction =>
+      !transaction.period_month || transaction.period_month === period.periodMonth
+    );
+
+    const incomeTransactions = periodTransactions.filter(
       transaction => transaction.type === 'income'
     );
 
-    const outcomeTransactions = transactions.filter(
+    const outcomeTransactions = periodTransactions.filter(
       transaction => transaction.type === 'outcome'
     );
 
-    const totalIncome = incomeTransactions.reduce(
-      (total, transaction) =>
-        total + Math.abs(Number(transaction.amount) || 0),
-      0
-    );
-
-    const totalOutcome = outcomeTransactions.reduce(
-      (total, transaction) =>
-        total + Math.abs(Number(transaction.amount) || 0),
-      0
-    );
+    const totalIncome = sumBudgetAmounts(incomeTransactions.map(transaction =>
+      Math.abs(Number(transaction.amount) || 0)
+    ));
+    const totalOutcome = sumBudgetAmounts(outcomeTransactions.map(transaction =>
+      Math.abs(Number(transaction.amount) || 0)
+    ));
 
     const balance =
       totalIncome - totalOutcome;
 
-    const groupedCategories =
-      groupOutcomeTransactionsByCategory(
-        transactions,
-        categories
-      );
+    const limits = new Map(categories.filter(category => category.type === 'outcome')
+      .map(category => [category, getCategoryMonthlyLimit(category, period.periodMonth)] as const));
+
+    const groupedCategories = groupOutcomeTransactionsByCategory(
+      outcomeTransactions, categories, limits
+    );
+    const monthlyLimits = Array.from(limits.values());
+    const budgetHistoryUnavailable = monthlyLimits.some(limit => limit === null) ||
+      groupedCategories.some(category => category.amount > 0 && category.limit === null);
 
     const topCategories =
       completeCategoryPercentages(
@@ -307,16 +324,9 @@ export const reportAnalysisService = {
         totalOutcome
       );
 
-    const totalPlannedLimit = categories
-      .filter(category => category.type === 'outcome')
-      .reduce(
-        (total, category) =>
-          total + (Number(category.monthly_limit) || 0),
-        0
-      );
+    const totalPlannedLimit = sumBudgetAmounts(monthlyLimits.map(limit => limit ?? 0));
 
-    const totalRemainingLimit =
-      totalPlannedLimit - totalOutcome;
+    const totalRemainingLimit = getBudgetRemaining(totalPlannedLimit, totalOutcome);
 
     const totalMovement =
       totalIncome + totalOutcome;
@@ -349,13 +359,15 @@ export const reportAnalysisService = {
     const insight =
       generateReportInsight({
         period,
+        budgetHistoryUnavailable,
         totalIncome,
         totalOutcome,
         balance,
         totalPlannedLimit,
         totalRemainingLimit,
         biggestExpenseCategory,
-        exceededCategoriesCount
+        exceededCategoriesCount,
+        atLimitCategoriesCount: topCategories.filter(category => category.status === 'no_limite').length
       });
 
     return {
@@ -365,9 +377,10 @@ export const reportAnalysisService = {
       balance,
       totalPlannedLimit,
       totalRemainingLimit,
+      budgetHistoryUnavailable,
       incomeTransactionsCount: incomeTransactions.length,
       outcomeTransactionsCount: outcomeTransactions.length,
-      totalTransactionsCount: transactions.length,
+      totalTransactionsCount: periodTransactions.length,
       biggestExpenseCategory,
       topCategories,
       incomePercentage,

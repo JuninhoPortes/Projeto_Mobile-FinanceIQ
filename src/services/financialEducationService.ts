@@ -1,3 +1,5 @@
+import { getBudgetRemaining } from '../constants/financialRules';
+
 export type FinancialBehavior =
   | 'economia'
   | 'excesso'
@@ -147,11 +149,9 @@ export const financialEducationService = {
       );
     }
 
-    const difference = safeLimit - safeSpent;
+    const difference = getBudgetRemaining(safeLimit, safeSpent);
 
-    const tolerance = 0.01;
-
-    if (Math.abs(difference) <= tolerance) {
+    if (difference === 0) {
       return generateBalancedInsight(categoryName);
     }
 

@@ -1,4 +1,6 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { feedback } from '../components/feedback/feedbackStore';
+import { FeedbackModal as Modal, FeedbackNotice, FieldError } from '../components/feedback/Feedback';
+import React, { useCallback, useState, useEffect, useRef } from 'react';
 
 import {
   View,
@@ -7,9 +9,7 @@ import {
   ScrollView,
   SafeAreaView,
   TouchableOpacity,
-  Modal,
   TextInput,
-  Alert,
   KeyboardAvoidingView,
   Platform,
   TouchableWithoutFeedback,
@@ -18,6 +18,8 @@ import {
 } from 'react-native';
 
 import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { useFocusEffect } from '@react-navigation/native';
+import { createCategoryResolver } from '../constants/financialRules';
 
 import {
   transactionService,
@@ -37,7 +39,25 @@ import {
 import { auth } from '../../firebaseConfig';
 import ReceiptImportSection from '../components/ReceiptImportSection';
 import { prepareReceiptFormPatch } from '../services/receiptFormService';
+import { formatLocalDate, getTransactionDate } from '../services/periodService';
 import type { ReceiptAnalysisResult } from '../types/receipt';
+
+const formatDateInput = (value: string) => {
+  const digits = value.replace(/\D/g, '').slice(0, 8);
+  return [digits.slice(0, 2), digits.slice(2, 4), digits.slice(4)].filter(Boolean).join('/');
+};
+
+const parseDateInput = (value: string): Date | null => {
+  if (!/^\d{2}\/\d{2}\/\d{4}$/.test(value)) return null;
+
+  const [day, month, year] = value.split('/').map(Number);
+  const date = new Date();
+  date.setFullYear(year, month - 1, day);
+
+  return year > 0 && date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day
+    ? date
+    : null;
+};
 
 export default function Lancamentos() {
 
@@ -46,6 +66,9 @@ export default function Lancamentos() {
   // =========================
   const [modalVisible, setModalVisible] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [fieldError, setFieldError] = useState<{ field: 'amount' | 'description' | 'date' | 'category'; message: string }>();
+  const clearFieldError = (field: NonNullable<typeof fieldError>['field']) =>
+    setFieldError(current => current?.field === field ? undefined : current);
   const [hasReceiptToReview, setHasReceiptToReview] = useState(false);
   const savingRef = useRef(false);
   const receiptFormOpenRef = useRef(false);
@@ -62,19 +85,23 @@ export default function Lancamentos() {
   } | null>(null);
 
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [loadErrorOwner, setLoadErrorOwner] = useState<string>();
 
   const [description, setDescription] = useState('');
 
   const [amount, setAmount] = useState('');
 
+  const [dateInput, setDateInput] = useState('');
+
   const [type, setType] =
     useState<'income' | 'outcome'>('outcome');
 
-  const [availableCategories, setAvailableCategories] =
+  const [categoryHistory, setCategoryHistory] =
     useState<Category[]>([]);
 
   const [selectedCategoryName, setSelectedCategoryName] =
     useState('');
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string | undefined>(undefined);
 
   const [categorySuggestion, setCategorySuggestion] =
     useState<CategorySuggestion | null>(null);
@@ -161,20 +188,28 @@ export default function Lancamentos() {
   };
 
   const getCategoriesByType = () => {
-    return availableCategories.filter(
+    return categoryHistory.filter(
       category =>
         category.is_active &&
         category.type === type
     );
   };
 
-  const isValidCategorySelection = (
+  const findCategorySelection = (
     categoryName: string,
-    categoryType: Transaction['type']
-  ) => !!categoryName.trim() && availableCategories.some(category =>
-    category.is_active && category.type === categoryType && category.name === categoryName
-  );
-  const hasValidSelectedCategory = isValidCategorySelection(selectedCategoryName, type);
+    categoryType: Transaction['type'],
+    categoryId?: string
+  ) => {
+    if (!categoryName.trim()) return undefined;
+    const matches = categoryHistory.filter(category =>
+      category.is_active && category.type === categoryType && category.name === categoryName &&
+      (categoryId === undefined || category.id === categoryId)
+    );
+    return matches.length === 1 ? matches[0] : undefined;
+  };
+  const selectedCategory = editingTransaction?.category_id === null && manualCategoryRef.current === null
+    ? undefined : findCategorySelection(selectedCategoryName, type, selectedCategoryId);
+  const hasValidSelectedCategory = Boolean(selectedCategory);
   const hasValidManualCategory = hasValidSelectedCategory && manualCategoryRef.current === selectedCategoryName;
   const receiptCategoryPending = hasReceiptToReview && !editingTransaction && !hasValidSelectedCategory;
 
@@ -188,18 +223,20 @@ export default function Lancamentos() {
     setType(selectedType);
 
     setSelectedCategoryName('');
+    setSelectedCategoryId(undefined);
 
     setCategorySuggestion(null);
   };
 
   const applySuggestedCategory = () => {
-    if (categorySuggestion?.category && isValidCategorySelection(categorySuggestion.category.name, type)) {
+    if (categorySuggestion?.category && findCategorySelection(categorySuggestion.category.name, type, categorySuggestion.category.id)) {
       receiptFormRevisionRef.current += 1;
       manualCategoryRef.current = categorySuggestion.category.name;
       automaticCategoryRef.current = null;
       setSelectedCategoryName(
         categorySuggestion.category.name
       );
+      setSelectedCategoryId(categorySuggestion.category.id);
     }
   };
 
@@ -241,19 +278,22 @@ export default function Lancamentos() {
     );
   };
   
-  const handleSelectCategory = (categoryName: string) => {
+  const handleSelectCategory = (category: Category) => {
+    clearFieldError('category');
     receiptFormRevisionRef.current += 1;
     const currentCategoryName = manualCategoryRef.current ?? selectedCategoryName;
-    const nextCategoryName = currentCategoryName === categoryName ? '' : categoryName;
+    const wasSelected = currentCategoryName === category.name && selectedCategory?.id === category.id;
+    const nextCategoryName = wasSelected ? '' : category.name;
     manualCategoryRef.current = nextCategoryName;
     automaticCategoryRef.current = null;
     setSelectedCategoryName(nextCategoryName);
+    setSelectedCategoryId(wasSelected ? undefined : category.id);
   };
 
   // =========================
   // CARREGAR DADOS
   // =========================
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
 
     if (!user?.uid) return;
 
@@ -262,14 +302,25 @@ export default function Lancamentos() {
       const [data, categories] =
         await Promise.all([
           transactionService.listAll(user.uid),
-          categoryService.listAll(user.uid)
+          categoryService.listAll(user.uid, { includeArchived: true })
         ]);
 
-      setTransactions(data);
-
-      setAvailableCategories(categories);
+      if (auth.currentUser?.uid !== user.uid) return;
+      const resolveCategory = createCategoryResolver(categories);
+      setTransactions(data.map(transaction => {
+        if (transaction.category_snapshot) return transaction;
+        const category = resolveCategory(transaction);
+        return category ? {
+          ...transaction,
+          category_id: transaction.category_id ?? category.id,
+          category_snapshot: { color: category.color, icon: category.icon }
+        } : transaction;
+      }));
+      setCategoryHistory(categories);
+      setLoadErrorOwner(undefined);
 
     } catch (error) {
+      if (auth.currentUser?.uid === user.uid) setLoadErrorOwner(user.uid);
 
       console.error(
         'Erro ao carregar lista:',
@@ -277,7 +328,7 @@ export default function Lancamentos() {
       );
 
     }
-  };
+  }, [user?.uid]);
 
   const applyReceiptAnalysis = (result: ReceiptAnalysisResult): boolean => {
     if (
@@ -287,13 +338,13 @@ export default function Lancamentos() {
       return false;
     }
     const patch = prepareReceiptFormPatch(
-      result, { type, category: selectedCategoryName }, availableCategories
+      result, { type, category: selectedCategoryName }, categoryHistory
     );
     if (Object.keys(patch).length === 0) return false;
 
     if (manualCategoryRef.current !== null) {
       const manualCategory = manualCategoryRef.current;
-      patch.category = isValidCategorySelection(manualCategory, patch.type ?? type) ? manualCategory : '';
+      patch.category = findCategorySelection(manualCategory, patch.type ?? type, selectedCategoryId) ? manualCategory : '';
       // Não restaurar uma escolha que ficou incompatível após mudar o tipo.
       manualCategoryRef.current = patch.category;
     }
@@ -310,6 +361,7 @@ export default function Lancamentos() {
     if (patch.category !== undefined) {
       automaticCategoryRef.current = null;
       setSelectedCategoryName(patch.category);
+      if (!patch.category || manualCategoryRef.current === null) setSelectedCategoryId(undefined);
     }
     setCategorySuggestion(null);
     setHasReceiptToReview(true);
@@ -319,11 +371,8 @@ export default function Lancamentos() {
   // =========================
   // EFFECT: CARREGAR DADOS
   // =========================
-  useEffect(() => {
+  useFocusEffect(useCallback(() => { loadData(); }, [loadData]));
 
-    loadData();
-
-  }, []);
 
   // =========================
   // EFFECT: SUGESTÃO DE CATEGORIA
@@ -342,7 +391,7 @@ export default function Lancamentos() {
       categorySuggestionService.suggestCategory({
         description,
         type,
-        categories: availableCategories
+        categories: categoryHistory
       });
 
     setCategorySuggestion(suggestion);
@@ -354,7 +403,7 @@ export default function Lancamentos() {
     if (
       suggestion?.category &&
       suggestion.shouldAutoSelect &&
-      isValidCategorySelection(suggestion.category.name, type)
+      findCategorySelection(suggestion.category.name, type)
     ) {
       const categoryName = suggestion.category.name;
       automaticCategoryRef.current = categoryName;
@@ -372,7 +421,7 @@ export default function Lancamentos() {
   }, [
     description,
     type,
-    availableCategories,
+    categoryHistory,
     editingTransaction,
     modalVisible,
     receiptFormSession
@@ -403,7 +452,7 @@ export default function Lancamentos() {
 
     return () => backHandler.remove();
 
-  }, [modalVisible, availableCategories]);
+  }, [modalVisible, categoryHistory]);
 
   // =========================
   // ABRIR MODAL PARA EDITAR
@@ -411,6 +460,7 @@ export default function Lancamentos() {
     const handleEdit = (
       transaction: Transaction
     ) => {
+      setFieldError(undefined);
       receiptFormOpenRef.current = false;
       receiptFormSessionRef.current += 1;
       receiptCategoryOverrideRef.current = null;
@@ -431,6 +481,7 @@ export default function Lancamentos() {
       setSelectedCategoryName(
         transaction.category
       );
+      setSelectedCategoryId(transaction.category_id ?? undefined);
 
       setCategorySuggestion(null);
 
@@ -455,7 +506,7 @@ export default function Lancamentos() {
     id: string
   ) => {
 
-    Alert.alert(
+    feedback.confirm(
       'Excluir Lançamento',
       'Deseja realmente apagar este registro?',
       [
@@ -475,10 +526,11 @@ export default function Lancamentos() {
               await transactionService.remove(id);
 
               loadData();
+              feedback.success('Lançamento excluído');
 
             } catch {
 
-              Alert.alert(
+              feedback.error(
                 'Erro',
                 'Não foi possível excluir.'
               );
@@ -496,25 +548,17 @@ export default function Lancamentos() {
 const handleSave = async () => {
   if (savingRef.current) return;
   if (!amount) {
-    Alert.alert(
-      'Erro',
-      'Preencha o valor.'
-    );
-
+    setFieldError({ field: 'amount', message: 'Preencha o valor.' });
     return;
   }
 
   if (!editingTransaction && !description.trim()) {
-    Alert.alert(
-      'Erro',
-      'Preencha a descrição.'
-    );
-
+    setFieldError({ field: 'description', message: 'Preencha a descrição.' });
     return;
   }
 
   if (!user?.uid) {
-    Alert.alert(
+    feedback.error(
       'Erro',
       'Usuário não autenticado.'
     );
@@ -525,14 +569,11 @@ const handleSave = async () => {
   savingRef.current = true;
   setIsSaving(true);
   try {
+    let confirmedDate: Date | null = null;
     const parsedAmount = moneyToFloat(amount);
 
     if (isNaN(parsedAmount) || parsedAmount <= 0) {
-      Alert.alert(
-        'Erro',
-        'Insira um valor válido maior que zero.'
-      );
-
+      setFieldError({ field: 'amount', message: 'Insira um valor válido maior que zero.' });
       return;
     }
 
@@ -554,11 +595,10 @@ const handleSave = async () => {
           amountToSave
         );
       } else {
-        if (!isValidCategorySelection(selectedCategoryName, type)) {
-          Alert.alert(
-            'Categoria obrigatória',
-            'Selecione uma categoria válida e ativa para este tipo de lançamento antes de salvar.'
-          );
+        const keepsHistoricalCategory = editingTransaction.category_id !== undefined &&
+          selectedCategoryName === editingTransaction.category && manualCategoryRef.current === null;
+        if (!selectedCategory && !keepsHistoricalCategory) {
+          setFieldError({ field: 'category', message: 'Selecione uma categoria válida e ativa para este tipo de lançamento antes de salvar.' });
 
           return;
         }
@@ -567,17 +607,23 @@ const handleSave = async () => {
           editingTransaction.id,
           {
             amount: parsedAmount,
-            category: selectedCategoryName
+            ...(!keepsHistoricalCategory && {
+              category: selectedCategoryName,
+              ...(selectedCategoryId && { category_id: selectedCategoryId })
+            })
           }
         );
       }
     } else {
-      if (!isValidCategorySelection(selectedCategoryName, type)) {
-        Alert.alert(
-          'Categoria obrigatória',
-          'Selecione uma categoria válida e ativa para este tipo de lançamento antes de salvar.'
-        );
+      if (!selectedCategory) {
+        setFieldError({ field: 'category', message: 'Selecione uma categoria válida e ativa para este tipo de lançamento antes de salvar.' });
 
+        return;
+      }
+
+      const selectedDate = parseDateInput(dateInput);
+      if (!selectedDate) {
+        setFieldError({ field: 'date', message: 'Informe uma data válida no formato DD/MM/AAAA.' });
         return;
       }
 
@@ -587,9 +633,12 @@ const handleSave = async () => {
           description: description.trim(),
           amount: parsedAmount,
           type,
-          category: selectedCategoryName
-        }
+          category: selectedCategoryName,
+          ...(selectedCategory.id && { category_id: selectedCategory.id })
+        },
+        selectedDate
       );
+      confirmedDate = selectedDate;
     }
 
     setDescription('');
@@ -599,6 +648,7 @@ const handleSave = async () => {
     setType('outcome');
 
     setSelectedCategoryName('');
+    setSelectedCategoryId(undefined);
 
     setCategorySuggestion(null);
 
@@ -616,14 +666,11 @@ const handleSave = async () => {
 
     loadData();
 
-    Alert.alert(
-      'Sucesso',
-      'Lançamento salvo com sucesso!'
-    );
+    feedback.success('Lançamento salvo', confirmedDate ? `Data do lançamento · ${formatLocalDate(confirmedDate)}` : undefined);
   } catch (error) {
     console.error(error);
 
-    Alert.alert(
+    feedback.error(
       'Erro',
       'Não foi possível salvar.'
     );
@@ -655,6 +702,7 @@ const handleSave = async () => {
     setType('outcome');
 
     setSelectedCategoryName('');
+    setSelectedCategoryId(undefined);
 
     setCategorySuggestion(null);
 
@@ -667,6 +715,8 @@ const handleSave = async () => {
   const getIcon = (
     item: Transaction
   ) => {
+
+    if (item.category_snapshot?.icon) return item.category_snapshot.icon;
 
     if (item.type === 'income')
       return 'briefcase-outline';
@@ -749,6 +799,7 @@ const handleSave = async () => {
         <TouchableOpacity
           style={styles.addButton}
           onPress={() => {
+            setFieldError(undefined);
             receiptFormOpenRef.current = true;
             receiptFormSessionRef.current += 1;
             receiptCategoryOverrideRef.current = null;
@@ -762,9 +813,12 @@ const handleSave = async () => {
 
             setAmount('');
 
+            setDateInput(formatLocalDate(new Date()));
+
             setType('outcome');
 
             setSelectedCategoryName('');
+            setSelectedCategoryId(undefined);
 
             setCategorySuggestion(null);
 
@@ -792,8 +846,14 @@ const handleSave = async () => {
         }
       >
 
-        {transactions.map((item) => {
+        {loadErrorOwner && loadErrorOwner === user?.uid && (
+          <FeedbackNotice tone="error" title="Falha ao atualizar os lançamentos">
+            Não foi possível carregar a lista. Abra a tela novamente para tentar outra vez.
+          </FeedbackNotice>
+        )}
 
+        {transactions.map((item) => {
+          const transactionDate = getTransactionDate(item);
           const isSeeder = [
             'Salário Mensal',
             'Moradia',
@@ -816,7 +876,7 @@ const handleSave = async () => {
                 <MaterialCommunityIcons
                   name={getIcon(item) as any}
                   size={24}
-                  color="#555"
+                  color={item.category_snapshot?.color || '#555'}
                 />
 
               </View>
@@ -833,6 +893,12 @@ const handleSave = async () => {
                     ? 'Categoria fixa'
                     : item.category}
                 </Text>
+
+                {transactionDate && (
+                  <Text style={styles.itemDate}>
+                    {formatLocalDate(transactionDate)}
+                  </Text>
+                )}
 
               </View>
 
@@ -939,7 +1005,7 @@ const handleSave = async () => {
 
                 {modalVisible && !editingTransaction && (
                   <ReceiptImportSection
-                    categories={availableCategories}
+                    categories={categoryHistory.filter(category => category.is_active)}
                     onApply={applyReceiptAnalysis}
                     getFormRevision={() => receiptFormRevisionRef.current}
                     disabled={isSaving}
@@ -1109,16 +1175,33 @@ const handleSave = async () => {
   keyboardType="numeric"
   value={amount}
   onChangeText={(text) => {
+    clearFieldError('amount');
     receiptFormRevisionRef.current += 1;
     const formatted = formatMoney(text);
     setAmount(formatted);
   }}
 />
+<FieldError message={fieldError?.field === 'amount' ? fieldError.message : undefined} />
 
                 {/* DESCRIÇÃO */}
                 {!editingTransaction && (
 
                   <>
+                    <Text style={styles.inputLabel}>Data do lançamento</Text>
+                    <TextInput
+                      style={styles.input}
+                      accessibilityLabel="Data do lançamento"
+                      placeholder="DD/MM/AAAA"
+                      keyboardType="number-pad"
+                      maxLength={10}
+                      value={dateInput}
+                      onChangeText={value => {
+                        clearFieldError('date');
+                        setDateInput(formatDateInput(value));
+                      }}
+                    />
+                    <FieldError message={fieldError?.field === 'date' ? fieldError.message : undefined} />
+
                     <Text
                       style={styles.inputLabel}
                     >
@@ -1130,56 +1213,28 @@ const handleSave = async () => {
                       placeholder="Ex: Netflix"
                       value={description}
                       onChangeText={(text) => {
+                        clearFieldError('description');
                         receiptFormRevisionRef.current += 1;
                         receiptCategoryOverrideRef.current = null;
                         setDescription(text);
                       }}
                     />
+                    <FieldError message={fieldError?.field === 'description' ? fieldError.message : undefined} />
 
                     {categorySuggestion &&
                       description.trim() !== '' &&
                       !hasValidManualCategory &&
                       (categorySuggestion.category || !hasValidSelectedCategory) && (
 
-                        <View style={styles.suggestionBox}>
-
-                          <MaterialCommunityIcons
-                            name={
-                              categorySuggestion.requiresConfirmation
-                                ? 'alert-circle-outline'
-                                : 'lightbulb-on-outline'
-                            }
-                            size={20}
-                            color={
-                              categorySuggestion.requiresConfirmation
-                                ? '#F39C12'
-                                : '#27AE60'
-                            }
-                          />
-
-                          <View style={styles.suggestionTextContainer}>
-
-                            <Text style={styles.suggestionText}>
-                              {categorySuggestion.message}
-                            </Text>
-
-                            {categorySuggestion.category &&
-                              categorySuggestion.requiresConfirmation && (
-
-                                <TouchableOpacity
-                                  style={styles.useSuggestionButton}
-                                  onPress={applySuggestedCategory}
-                                >
-
-                                  <Text style={styles.useSuggestionText}>
-                                    Usar {categorySuggestion.category.name}
-                                  </Text>
-
-                                </TouchableOpacity>
-                              )}
-
-                          </View>
-
+                        <View>
+                          <FeedbackNotice tone={categorySuggestion.requiresConfirmation ? 'warning' : 'info'}>
+                            {categorySuggestion.message}
+                          </FeedbackNotice>
+                          {categorySuggestion.category && categorySuggestion.requiresConfirmation && (
+                            <TouchableOpacity style={styles.useSuggestionButton} onPress={applySuggestedCategory}>
+                              <Text style={styles.useSuggestionText}>Usar {categorySuggestion.category.name}</Text>
+                            </TouchableOpacity>
+                          )}
                         </View>
                       )}
                   </>
@@ -1197,14 +1252,17 @@ const handleSave = async () => {
                     <Text style={styles.inputLabel}>
                       Categoria
                     </Text>
+                    <FieldError message={fieldError?.field === 'category' ? fieldError.message : undefined} />
 
                     {receiptCategoryPending && (
-                      <Text
-                        testID="receipt-category-warning"
-                        style={styles.categoryPendingMessage}
-                        accessibilityLiveRegion="polite"
-                      >
+                      <FeedbackNotice testID="receipt-category-warning" tone="warning">
                         Não foi possível identificar automaticamente uma categoria para este lançamento. Selecione uma categoria antes de salvar.
+                      </FeedbackNotice>
+                    )}
+
+                    {editingTransaction && !selectedCategory && manualCategoryRef.current === null && (
+                      <Text style={styles.categoryPendingMessage}>
+                        Categoria registrada: {editingTransaction.category}
                       </Text>
                     )}
 
@@ -1217,7 +1275,7 @@ const handleSave = async () => {
                       {getCategoriesByType().map((category) => {
 
                         const isSelected =
-                          selectedCategoryName === category.name;
+                          selectedCategory === category;
 
                         return (
 
@@ -1231,7 +1289,7 @@ const handleSave = async () => {
                               }
                             ]}
                             onPress={() =>
-                              handleSelectCategory(category.name)
+                              handleSelectCategory(category)
                             }
                           >
 
@@ -1347,6 +1405,7 @@ const styles = StyleSheet.create({
     alignItems: 'center'
   },
 
+
   scrollContent: {
     paddingHorizontal: 20,
     paddingTop: 10
@@ -1384,6 +1443,11 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: '#95A5A6',
     marginTop: 2
+  },
+  itemDate: {
+    color: '#64748B',
+    fontSize: 12,
+    marginTop: 3
   },
 
   valueAndDeleteContainer: {
@@ -1483,28 +1547,8 @@ const styles = StyleSheet.create({
     fontSize: 16
   },
 
-  suggestionBox: {
-    backgroundColor: '#FFF8E7',
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 16,
-    flexDirection: 'row',
-    alignItems: 'flex-start'
-  },
-
-  suggestionTextContainer: {
-    flex: 1,
-    marginLeft: 8
-  },
-
-  suggestionText: {
-    color: '#7D6608',
-    fontSize: 12,
-    lineHeight: 17
-  },
-
   useSuggestionButton: {
-    marginTop: 8,
+    marginBottom: 12,
     alignSelf: 'flex-start',
     backgroundColor: '#1B365D',
     paddingHorizontal: 10,
