@@ -19,6 +19,7 @@ import { getAuth } from 'firebase/auth';
 
 import { categoryService } from '../database/categoryService';
 import { transactionService } from '../database/transactionService';
+import { periodService } from '../services/periodService';
 
 import {
   AnalyzedCategory,
@@ -91,15 +92,18 @@ export default function Categorias() {
         return;
       }
 
+      const referenceDate = new Date();
+      const month = periodService.getPeriodMonthFromDate(referenceDate);
       const [userCategories, transactions] = await Promise.all([
-        categoryService.listAll(user.uid),
-        transactionService.listAll(user.uid)
+        categoryService.listForPeriod(user.uid, month),
+        transactionService.listAll(user.uid, month)
       ]);
 
       const analyzedCategories =
         categoryAnalysisService.analyzeCategories(
           userCategories,
-          transactions
+          transactions,
+          referenceDate
         );
 
       const categorySummary =
@@ -261,7 +265,8 @@ export default function Categorias() {
 
   const handleUpdateCategoryLimit = async () => {
     try {
-      if (!selectedCategory?.id) {
+      const user = getAuth().currentUser;
+      if (!selectedCategory?.id || !user) {
         Alert.alert(
           'Erro',
           'Categoria não encontrada.'
@@ -282,6 +287,7 @@ export default function Categorias() {
       }
 
       await categoryService.updateMonthlyLimit(
+        user.uid,
         selectedCategory.id,
         monthlyLimit
       );
@@ -294,7 +300,7 @@ export default function Categorias() {
 
       Alert.alert(
         'Limite atualizado',
-        'O limite mensal da categoria foi atualizado com sucesso.'
+        'O novo valor vale para todo o mês atual e para os meses seguintes até a próxima alteração.'
       );
     } catch (error) {
       console.error('Erro ao atualizar limite da categoria:', error);
@@ -306,11 +312,12 @@ export default function Categorias() {
     }
   };
 
-  const handleDeleteCategory = async (
+  const handleArchiveCategory = async (
     category: AnalyzedCategory
   ) => {
     try {
-      if (!category.id) {
+      const user = getAuth().currentUser;
+      if (!category.id || !user) {
         Alert.alert(
           'Erro',
           'Categoria não encontrada.'
@@ -322,13 +329,13 @@ export default function Categorias() {
       if (category.is_default) {
         Alert.alert(
           'Categoria padrão',
-          'Essa categoria faz parte da estrutura inicial do FinanceIQ e não pode ser excluída.'
+          'Essa categoria faz parte da estrutura inicial do FinanceIQ e não pode ser arquivada.'
         );
 
         return;
       }
 
-      await categoryService.remove(category.id);
+      await categoryService.remove(user.uid, category.id);
 
       setDetailModalVisible(false);
       setEditLimitModalVisible(false);
@@ -339,15 +346,15 @@ export default function Categorias() {
       await loadCategories();
 
       Alert.alert(
-        'Categoria excluída',
-        'A categoria foi excluída com sucesso. Seus lançamentos anteriores foram mantidos.'
+        'Categoria arquivada',
+        'A categoria saiu das opções para novos lançamentos. Seus lançamentos anteriores foram mantidos.'
       );
     } catch (error) {
-      console.error('Erro ao excluir categoria:', error);
+      console.error('Erro ao arquivar categoria:', error);
 
       Alert.alert(
         'Erro',
-        'Não foi possível excluir a categoria.'
+        'Não foi possível arquivar a categoria.'
       );
     }
   };
@@ -454,7 +461,7 @@ export default function Categorias() {
         onEditLimit={openEditLimitModal}
         onDeleteCategory={() => {
           if (selectedCategory) {
-            handleDeleteCategory(selectedCategory);
+            handleArchiveCategory(selectedCategory);
           }
         }}
       />
@@ -483,7 +490,7 @@ export default function Categorias() {
         }}
         onDelete={() => {
           if (optionsCategory) {
-            handleDeleteCategory(optionsCategory);
+            handleArchiveCategory(optionsCategory);
           }
         }}
       />
@@ -514,7 +521,7 @@ const SummaryCard = ({ summary }: SummaryCardProps) => {
           </Text>
 
           <Text style={styles.summarySubtitle}>
-            Visão geral das categorias de despesa.
+            Visão geral das categorias de despesa ativas.
           </Text>
         </View>
 
@@ -1148,11 +1155,11 @@ const CategoryOptionsModal = ({
 
               <View style={styles.optionTextBox}>
                 <Text style={styles.optionTitleDanger}>
-                  Excluir categoria
+                  Arquivar categoria
                 </Text>
 
                 <Text style={styles.optionDescription}>
-                  Remover esta categoria sem apagar os lançamentos antigos.
+                  Ocultar esta categoria ao cadastrar novos lançamentos.
                 </Text>
               </View>
             </TouchableOpacity>
@@ -1165,7 +1172,7 @@ const CategoryOptionsModal = ({
               />
 
               <Text style={styles.optionLockedText}>
-                Categoria padrão do FinanceIQ. Ela pode ser editada, mas não excluída.
+                Categoria padrão do FinanceIQ. O limite pode ser editado.
               </Text>
             </View>
           )}

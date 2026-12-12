@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { loadTypeScript, createHookRuntime, find, text, button, native } = require('./helpers/receiptTestRuntime.cjs');
 const { prepareReceiptFormPatch } = loadTypeScript('src/services/receiptFormService.ts');
+const financialRules = loadTypeScript('src/constants/financialRules.ts', {}, { Date });
 const categoryKeywords = loadTypeScript('src/constants/categoryKeywords.ts');
 const { categorySuggestionService: realCategorySuggestionService } = loadTypeScript('src/services/categorySuggestionService.ts', {
   '../constants/categoryKeywords': categoryKeywords
@@ -41,9 +42,17 @@ async function screenRuntime(options = {}) {
     remove: async id => { removals.push(id); }
   };
   const screen = loadTypeScript('src/screens/Lancamentos.tsx', {
-    react: runtime.react,
+    react: { ...runtime.react, useCallback: (callback, dependencies) => {
+      const memo = runtime.react.useRef();
+      if (!memo.current || dependencies.some((value, i) => value !== memo.current.dependencies[i])) {
+        memo.current = { callback, dependencies };
+      }
+      return memo.current.callback;
+    } },
     'react-native': { ...native, Alert: { alert: (...args) => alerts.push(args) } },
     '@expo/vector-icons': { MaterialCommunityIcons: 'Icon' },
+    '@react-navigation/native': { useFocusEffect: callback => runtime.react.useEffect(callback, [callback]) },
+    '../constants/financialRules': financialRules,
     '../database/transactionService': { transactionService },
     '../database/categoryService': { categoryService: { listAll: async () => { categoryReads++; return loadedCategories; } } },
     '../services/categorySuggestionService': { categorySuggestionService: options.realSuggestions ? realCategorySuggestionService : {
@@ -1059,6 +1068,30 @@ test('edição personalizada atualiza apenas valor/categoria e não oferece impo
   assert.equal(updates[0].data.amount, 25);
   assert.equal(updates[0].data.category, 'Lazer');
   assert.equal(writes.length, 0);
+  runtime.unmount();
+});
+
+test('edição mantém a categoria arquivada mesmo com outra categoria ativa com o mesmo nome', async () => {
+  const { runtime, updates } = await screenRuntime({
+    openNew: false,
+    categories: [
+      { id: 'old', name: 'Lazer', type: 'outcome', is_active: false, color: '#226633', icon: 'theater' },
+      { id: 'new', name: 'Lazer', type: 'outcome', is_active: true, color: '#AA8833', icon: 'tag' }
+    ],
+    transactions: [{ id: 'history', description: 'Cinema', amount: 10, type: 'outcome',
+      category: 'Lazer', category_id: 'old' }]
+  });
+  const row = find(runtime.tree, node => node.type === 'TouchableOpacity' && node.props.key === 'history');
+  assert.equal(find(row, node => node.type === 'Icon' && node.props.name === 'theater').props.color, '#226633');
+  row.props.onPress();
+  runtime.render();
+  assert.ok(text(runtime.tree).includes('Categoria registrada: Lazer'));
+  assert.equal(button(runtime.tree, 'Lazer').props.key, 'new');
+  assert.equal(button(runtime.tree, 'Lazer').props.style[1], false);
+  input(runtime, '0,00').props.onChangeText('2500');
+  runtime.render();
+  await button(runtime.tree, 'Salvar').props.onPress();
+  assert.deepEqual({ ...updates[0].data }, { amount: 25 });
   runtime.unmount();
 });
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useCallback, useState, useEffect, useRef } from 'react';
 
 import {
   View,
@@ -18,6 +18,8 @@ import {
 } from 'react-native';
 
 import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { useFocusEffect } from '@react-navigation/native';
+import { createCategoryResolver } from '../constants/financialRules';
 
 import {
   transactionService,
@@ -70,11 +72,12 @@ export default function Lancamentos() {
   const [type, setType] =
     useState<'income' | 'outcome'>('outcome');
 
-  const [availableCategories, setAvailableCategories] =
+  const [categoryHistory, setCategoryHistory] =
     useState<Category[]>([]);
 
   const [selectedCategoryName, setSelectedCategoryName] =
     useState('');
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string | undefined>(undefined);
 
   const [categorySuggestion, setCategorySuggestion] =
     useState<CategorySuggestion | null>(null);
@@ -161,20 +164,28 @@ export default function Lancamentos() {
   };
 
   const getCategoriesByType = () => {
-    return availableCategories.filter(
+    return categoryHistory.filter(
       category =>
         category.is_active &&
         category.type === type
     );
   };
 
-  const isValidCategorySelection = (
+  const findCategorySelection = (
     categoryName: string,
-    categoryType: Transaction['type']
-  ) => !!categoryName.trim() && availableCategories.some(category =>
-    category.is_active && category.type === categoryType && category.name === categoryName
-  );
-  const hasValidSelectedCategory = isValidCategorySelection(selectedCategoryName, type);
+    categoryType: Transaction['type'],
+    categoryId?: string
+  ) => {
+    if (!categoryName.trim()) return undefined;
+    const matches = categoryHistory.filter(category =>
+      category.is_active && category.type === categoryType && category.name === categoryName &&
+      (categoryId === undefined || category.id === categoryId)
+    );
+    return matches.length === 1 ? matches[0] : undefined;
+  };
+  const selectedCategory = editingTransaction?.category_id === null && manualCategoryRef.current === null
+    ? undefined : findCategorySelection(selectedCategoryName, type, selectedCategoryId);
+  const hasValidSelectedCategory = Boolean(selectedCategory);
   const hasValidManualCategory = hasValidSelectedCategory && manualCategoryRef.current === selectedCategoryName;
   const receiptCategoryPending = hasReceiptToReview && !editingTransaction && !hasValidSelectedCategory;
 
@@ -188,18 +199,20 @@ export default function Lancamentos() {
     setType(selectedType);
 
     setSelectedCategoryName('');
+    setSelectedCategoryId(undefined);
 
     setCategorySuggestion(null);
   };
 
   const applySuggestedCategory = () => {
-    if (categorySuggestion?.category && isValidCategorySelection(categorySuggestion.category.name, type)) {
+    if (categorySuggestion?.category && findCategorySelection(categorySuggestion.category.name, type, categorySuggestion.category.id)) {
       receiptFormRevisionRef.current += 1;
       manualCategoryRef.current = categorySuggestion.category.name;
       automaticCategoryRef.current = null;
       setSelectedCategoryName(
         categorySuggestion.category.name
       );
+      setSelectedCategoryId(categorySuggestion.category.id);
     }
   };
 
@@ -241,19 +254,21 @@ export default function Lancamentos() {
     );
   };
   
-  const handleSelectCategory = (categoryName: string) => {
+  const handleSelectCategory = (category: Category) => {
     receiptFormRevisionRef.current += 1;
     const currentCategoryName = manualCategoryRef.current ?? selectedCategoryName;
-    const nextCategoryName = currentCategoryName === categoryName ? '' : categoryName;
+    const wasSelected = currentCategoryName === category.name && selectedCategory?.id === category.id;
+    const nextCategoryName = wasSelected ? '' : category.name;
     manualCategoryRef.current = nextCategoryName;
     automaticCategoryRef.current = null;
     setSelectedCategoryName(nextCategoryName);
+    setSelectedCategoryId(wasSelected ? undefined : category.id);
   };
 
   // =========================
   // CARREGAR DADOS
   // =========================
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
 
     if (!user?.uid) return;
 
@@ -262,12 +277,21 @@ export default function Lancamentos() {
       const [data, categories] =
         await Promise.all([
           transactionService.listAll(user.uid),
-          categoryService.listAll(user.uid)
+          categoryService.listAll(user.uid, { includeArchived: true })
         ]);
 
-      setTransactions(data);
-
-      setAvailableCategories(categories);
+      if (auth.currentUser?.uid !== user.uid) return;
+      const resolveCategory = createCategoryResolver(categories);
+      setTransactions(data.map(transaction => {
+        if (transaction.category_snapshot) return transaction;
+        const category = resolveCategory(transaction);
+        return category ? {
+          ...transaction,
+          category_id: transaction.category_id ?? category.id,
+          category_snapshot: { color: category.color, icon: category.icon }
+        } : transaction;
+      }));
+      setCategoryHistory(categories);
 
     } catch (error) {
 
@@ -277,7 +301,7 @@ export default function Lancamentos() {
       );
 
     }
-  };
+  }, [user?.uid]);
 
   const applyReceiptAnalysis = (result: ReceiptAnalysisResult): boolean => {
     if (
@@ -287,13 +311,13 @@ export default function Lancamentos() {
       return false;
     }
     const patch = prepareReceiptFormPatch(
-      result, { type, category: selectedCategoryName }, availableCategories
+      result, { type, category: selectedCategoryName }, categoryHistory
     );
     if (Object.keys(patch).length === 0) return false;
 
     if (manualCategoryRef.current !== null) {
       const manualCategory = manualCategoryRef.current;
-      patch.category = isValidCategorySelection(manualCategory, patch.type ?? type) ? manualCategory : '';
+      patch.category = findCategorySelection(manualCategory, patch.type ?? type, selectedCategoryId) ? manualCategory : '';
       // Não restaurar uma escolha que ficou incompatível após mudar o tipo.
       manualCategoryRef.current = patch.category;
     }
@@ -310,6 +334,7 @@ export default function Lancamentos() {
     if (patch.category !== undefined) {
       automaticCategoryRef.current = null;
       setSelectedCategoryName(patch.category);
+      if (!patch.category || manualCategoryRef.current === null) setSelectedCategoryId(undefined);
     }
     setCategorySuggestion(null);
     setHasReceiptToReview(true);
@@ -319,11 +344,7 @@ export default function Lancamentos() {
   // =========================
   // EFFECT: CARREGAR DADOS
   // =========================
-  useEffect(() => {
-
-    loadData();
-
-  }, []);
+  useFocusEffect(useCallback(() => { loadData(); }, [loadData]));
 
   // =========================
   // EFFECT: SUGESTÃO DE CATEGORIA
@@ -342,7 +363,7 @@ export default function Lancamentos() {
       categorySuggestionService.suggestCategory({
         description,
         type,
-        categories: availableCategories
+        categories: categoryHistory
       });
 
     setCategorySuggestion(suggestion);
@@ -354,7 +375,7 @@ export default function Lancamentos() {
     if (
       suggestion?.category &&
       suggestion.shouldAutoSelect &&
-      isValidCategorySelection(suggestion.category.name, type)
+      findCategorySelection(suggestion.category.name, type)
     ) {
       const categoryName = suggestion.category.name;
       automaticCategoryRef.current = categoryName;
@@ -372,7 +393,7 @@ export default function Lancamentos() {
   }, [
     description,
     type,
-    availableCategories,
+    categoryHistory,
     editingTransaction,
     modalVisible,
     receiptFormSession
@@ -403,7 +424,7 @@ export default function Lancamentos() {
 
     return () => backHandler.remove();
 
-  }, [modalVisible, availableCategories]);
+  }, [modalVisible, categoryHistory]);
 
   // =========================
   // ABRIR MODAL PARA EDITAR
@@ -431,6 +452,7 @@ export default function Lancamentos() {
       setSelectedCategoryName(
         transaction.category
       );
+      setSelectedCategoryId(transaction.category_id ?? undefined);
 
       setCategorySuggestion(null);
 
@@ -554,7 +576,9 @@ const handleSave = async () => {
           amountToSave
         );
       } else {
-        if (!isValidCategorySelection(selectedCategoryName, type)) {
+        const keepsHistoricalCategory = editingTransaction.category_id !== undefined &&
+          selectedCategoryName === editingTransaction.category && manualCategoryRef.current === null;
+        if (!selectedCategory && !keepsHistoricalCategory) {
           Alert.alert(
             'Categoria obrigatória',
             'Selecione uma categoria válida e ativa para este tipo de lançamento antes de salvar.'
@@ -567,12 +591,15 @@ const handleSave = async () => {
           editingTransaction.id,
           {
             amount: parsedAmount,
-            category: selectedCategoryName
+            ...(!keepsHistoricalCategory && {
+              category: selectedCategoryName,
+              ...(selectedCategoryId && { category_id: selectedCategoryId })
+            })
           }
         );
       }
     } else {
-      if (!isValidCategorySelection(selectedCategoryName, type)) {
+      if (!selectedCategory) {
         Alert.alert(
           'Categoria obrigatória',
           'Selecione uma categoria válida e ativa para este tipo de lançamento antes de salvar.'
@@ -587,7 +614,8 @@ const handleSave = async () => {
           description: description.trim(),
           amount: parsedAmount,
           type,
-          category: selectedCategoryName
+          category: selectedCategoryName,
+          ...(selectedCategory.id && { category_id: selectedCategory.id })
         }
       );
     }
@@ -599,6 +627,7 @@ const handleSave = async () => {
     setType('outcome');
 
     setSelectedCategoryName('');
+    setSelectedCategoryId(undefined);
 
     setCategorySuggestion(null);
 
@@ -655,6 +684,7 @@ const handleSave = async () => {
     setType('outcome');
 
     setSelectedCategoryName('');
+    setSelectedCategoryId(undefined);
 
     setCategorySuggestion(null);
 
@@ -667,6 +697,8 @@ const handleSave = async () => {
   const getIcon = (
     item: Transaction
   ) => {
+
+    if (item.category_snapshot?.icon) return item.category_snapshot.icon;
 
     if (item.type === 'income')
       return 'briefcase-outline';
@@ -765,6 +797,7 @@ const handleSave = async () => {
             setType('outcome');
 
             setSelectedCategoryName('');
+            setSelectedCategoryId(undefined);
 
             setCategorySuggestion(null);
 
@@ -816,7 +849,7 @@ const handleSave = async () => {
                 <MaterialCommunityIcons
                   name={getIcon(item) as any}
                   size={24}
-                  color="#555"
+                  color={item.category_snapshot?.color || '#555'}
                 />
 
               </View>
@@ -939,7 +972,7 @@ const handleSave = async () => {
 
                 {modalVisible && !editingTransaction && (
                   <ReceiptImportSection
-                    categories={availableCategories}
+                    categories={categoryHistory.filter(category => category.is_active)}
                     onApply={applyReceiptAnalysis}
                     getFormRevision={() => receiptFormRevisionRef.current}
                     disabled={isSaving}
@@ -1208,6 +1241,12 @@ const handleSave = async () => {
                       </Text>
                     )}
 
+                    {editingTransaction && !selectedCategory && manualCategoryRef.current === null && (
+                      <Text style={styles.categoryPendingMessage}>
+                        Categoria registrada: {editingTransaction.category}
+                      </Text>
+                    )}
+
                     <ScrollView
                       horizontal
                       showsHorizontalScrollIndicator={false}
@@ -1217,7 +1256,7 @@ const handleSave = async () => {
                       {getCategoriesByType().map((category) => {
 
                         const isSelected =
-                          selectedCategoryName === category.name;
+                          selectedCategory === category;
 
                         return (
 
@@ -1231,7 +1270,7 @@ const handleSave = async () => {
                               }
                             ]}
                             onPress={() =>
-                              handleSelectCategory(category.name)
+                              handleSelectCategory(category)
                             }
                           >
 

@@ -1,17 +1,18 @@
-import {
-  collection,
+﻿import {
   addDoc,
-  getDocs,
+  collection,
   doc,
-  updateDoc,
-  deleteDoc,
+  getDocs,
   query,
-  where,
-  serverTimestamp
+  runTransaction,
+  serverTimestamp,
+  where
 } from 'firebase/firestore';
 
 import { db } from '../../firebaseConfig';
 import { defaultCategories, CategoryType } from '../constants/defaultCategories';
+import { isActiveCategory, normalizeCategoryName } from '../constants/financialRules';
+import { periodService } from '../services/periodService';
 
 export interface Category {
   id?: string;
@@ -20,6 +21,10 @@ export interface Category {
   icon: string;
   color: string;
   monthly_limit: number;
+  monthly_limits?: Record<string, number>;
+  created_period_month?: string;
+  archived_period_month?: string;
+  previous_names?: string[];
   type: CategoryType;
   description?: string;
   is_default: boolean;
@@ -39,199 +44,174 @@ export interface NewCategory {
 
 const COLLECTION_NAME = 'categories';
 
-const normalizeCategoryName = (name: string) => {
-  return name.trim().toLowerCase();
+const listUserCategories = async (userId: string): Promise<Category[]> => {
+  const snapshot = await getDocs(query(
+    collection(db, COLLECTION_NAME),
+    where('user_id', '==', userId)
+  ));
+
+  return snapshot.docs.map(document => {
+    const category = document.data() as Category;
+    return { ...category, id: document.id, is_active: isActiveCategory(category) };
+  }).sort((a, b) => a.type === b.type
+    ? a.name.localeCompare(b.name)
+    : a.type === 'outcome' ? -1 : 1);
 };
 
-const sortCategories = (categories: Category[]) => {
-  return categories.sort((a, b) => {
-    if (a.type !== b.type) {
-      return a.type === 'outcome' ? -1 : 1;
-    }
+const newCategoryData = (userId: string, category: NewCategory, isDefault: boolean) => {
+  const month = periodService.getCurrentPeriodMonth();
+  return {
+    ...category,
+    name: category.name.trim(),
+    description: category.description ?? '',
+    user_id: userId,
+    is_default: isDefault,
+    is_active: true,
+    created_period_month: month,
+    ...(category.type === 'outcome' && { monthly_limits: { [month]: category.monthly_limit } }),
+    created_at: serverTimestamp(),
+    updated_at: serverTimestamp()
+  };
+};
 
-    return a.name.localeCompare(b.name);
+const hasActiveName = (categories: Category[], name: string, exceptId?: string) =>
+  categories.some(category => isActiveCategory(category) &&
+    (!exceptId || category.id !== exceptId) &&
+    normalizeCategoryName(category.name) === normalizeCategoryName(name));
+
+const hasBudgetHistory = (category: Category) => Object.keys(category.monthly_limits ?? {}).length > 0;
+
+const updateOwnedCategory = async (
+  userId: string,
+  id: string,
+  changes: (category: Category) => Partial<Category> | undefined
+): Promise<Category> => {
+  const ref = doc(db, COLLECTION_NAME, id);
+  return runTransaction(db, async transaction => {
+    const snapshot = await transaction.get(ref);
+    const category = snapshot.data() as Category | undefined;
+    if (!category || category.user_id !== userId) throw new Error('Categoria não encontrada.');
+
+    const patch = changes(category);
+    if (patch) transaction.update(ref, { ...patch, updated_at: serverTimestamp() });
+    return { ...category, ...patch, id };
+  });
+};
+
+const archiveCategory = async (userId: string, id: string) => {
+  const month = periodService.getCurrentPeriodMonth();
+  await updateOwnedCategory(userId, id, category => {
+    if (category.is_default) throw new Error('Categorias padrão não podem ser arquivadas.');
+    if (!isActiveCategory(category)) return;
+    if (periodService.getCurrentPeriodMonth() !== month ||
+        Object.keys(category.monthly_limits ?? {}).some(effectiveMonth => effectiveMonth > month)) {
+      throw new Error('A competência mudou. Atualize a tela e tente novamente.');
+    }
+    return {
+      is_active: false,
+      archived_period_month: month,
+      ...(category.type === 'outcome' && !hasBudgetHistory(category) && {
+        monthly_limits: { [month]: Number(category.monthly_limit) || 0 }
+      })
+    };
   });
 };
 
 export const categoryService = {
-  // =========================
-  // CRIAR CATEGORIAS PADRÃO
-  // =========================
   createDefaultCategories: async (userId: string) => {
-    const q = query(
-      collection(db, COLLECTION_NAME),
-      where('user_id', '==', userId)
-    );
-
-    const snapshot = await getDocs(q);
-
-    const existingCategoryNames = new Set<string>();
-
-    snapshot.forEach((document) => {
-      const data = document.data() as Category;
-
-      if (data.name) {
-        existingCategoryNames.add(
-          normalizeCategoryName(data.name)
-        );
-      }
-    });
+    const categories = await listUserCategories(userId);
+    const names = new Set(categories.flatMap(category =>
+      [category.name, ...(category.is_default ? category.previous_names ?? [] : [])].map(normalizeCategoryName)
+    ));
 
     for (const category of defaultCategories) {
-      const categoryAlreadyExists = existingCategoryNames.has(
-        normalizeCategoryName(category.name)
-      );
+      const name = normalizeCategoryName(category.name);
+      if (names.has(name)) continue;
 
-      if (!categoryAlreadyExists) {
-        await addDoc(
-          collection(db, COLLECTION_NAME),
-          {
-            user_id: userId,
-            name: category.name,
-            icon: category.icon,
-            color: category.color,
-            monthly_limit: category.monthly_limit,
-            type: category.type,
-            description: category.description,
-            is_default: true,
-            is_active: true,
-            created_at: serverTimestamp(),
-            updated_at: serverTimestamp()
-          }
-        );
-      }
+      // O ID fixo evita duplicar categorias padrão em inicializações simultâneas.
+      const ref = doc(db, COLLECTION_NAME, userId + '__default_' + encodeURIComponent(name));
+      await runTransaction(db, async transaction => {
+        if ((await transaction.get(ref)).exists()) return;
+        transaction.set(ref, newCategoryData(userId, category, true));
+      });
     }
   },
 
-  // =========================
-  // LISTAR CATEGORIAS DO USUÁRIO
-  // =========================
-  listAll: async (userId: string): Promise<Category[]> => {
+  listActive: async (userId: string): Promise<Category[]> =>
+    (await listUserCategories(userId)).filter(isActiveCategory),
+
+  listAll: async (userId: string, options?: { includeArchived: boolean }): Promise<Category[]> => {
     await categoryService.createDefaultCategories(userId);
-
-    const q = query(
-      collection(db, COLLECTION_NAME),
-      where('user_id', '==', userId),
-      where('is_active', '==', true)
-    );
-
-    const snapshot = await getDocs(q);
-
-    const categories: Category[] = [];
-
-    snapshot.forEach((document) => {
-      categories.push({
-        id: document.id,
-        ...(document.data() as Category)
-      });
-    });
-
-    return sortCategories(categories);
+    return options?.includeArchived ? listUserCategories(userId) : categoryService.listActive(userId);
   },
 
-  // =========================
-  // ADICIONAR NOVA CATEGORIA
-  // =========================
-  add: async (
-    userId: string,
-    category: NewCategory
-  ) => {
-    const q = query(
-      collection(db, COLLECTION_NAME),
-      where('user_id', '==', userId)
-    );
+  listForPeriod: async (userId: string, periodMonth: string): Promise<Category[]> => {
+    if (periodMonth !== periodService.getCurrentPeriodMonth()) return listUserCategories(userId);
 
-    const snapshot = await getDocs(q);
+    await categoryService.createDefaultCategories(userId);
+    const categories = await listUserCategories(userId);
+    return Promise.all(categories.map(category => {
+      if (!category.id || category.type !== 'outcome' ||
+          !isActiveCategory(category) || hasBudgetHistory(category)) return category;
 
-    const categoryAlreadyExists = snapshot.docs.some((document) => {
-      const data = document.data() as Category;
+      // O primeiro orçamento observado vale a partir da competência corrente.
+      return updateOwnedCategory(userId, category.id, current => {
+        if (current.type !== 'outcome' || !isActiveCategory(current) || hasBudgetHistory(current) ||
+            periodService.getCurrentPeriodMonth() !== periodMonth) return;
+        return { monthly_limits: { [periodMonth]: Number(current.monthly_limit) || 0 } };
+      });
+    }));
+  },
 
-      return normalizeCategoryName(data.name) === normalizeCategoryName(category.name);
-    });
+  add: async (userId: string, category: NewCategory) => {
+    if (!Number.isFinite(category.monthly_limit) || category.monthly_limit < 0) {
+      throw new Error('Limite mensal inválido.');
+    }
+    if (hasActiveName(await listUserCategories(userId), category.name)) {
+      throw new Error('Já existe uma categoria com esse nome.');
+    }
+    const ref = await addDoc(collection(db, COLLECTION_NAME), newCategoryData(userId, category, false));
+    return ref.id;
+  },
 
-    if (categoryAlreadyExists) {
+  update: async (userId: string, id: string, data: Partial<NewCategory>) => {
+    const month = periodService.getCurrentPeriodMonth();
+    const { name, monthly_limit, ...fields } = data;
+    const cleanFields = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+    if (name !== undefined && hasActiveName(await listUserCategories(userId), name, id)) {
       throw new Error('Já existe uma categoria com esse nome.');
     }
 
-    const docRef = await addDoc(
-      collection(db, COLLECTION_NAME),
-      {
-        user_id: userId,
-        name: category.name.trim(),
-        icon: category.icon,
-        color: category.color,
-        monthly_limit: category.monthly_limit,
-        type: category.type,
-        description: category.description || '',
-        is_default: false,
-        is_active: true,
-        created_at: serverTimestamp(),
-        updated_at: serverTimestamp()
+    await updateOwnedCategory(userId, id, category => {
+      if (!isActiveCategory(category)) throw new Error('Categoria arquivada.');
+      if (data.type !== undefined && data.type !== category.type) {
+        throw new Error('O tipo de uma categoria existente não pode ser alterado.');
       }
-    );
-
-    return docRef.id;
-  },
-
-  // =========================
-  // ATUALIZAR CATEGORIA
-  // =========================
-  update: async (
-    id: string,
-    data: Partial<NewCategory>
-  ) => {
-    const cleanData = Object.fromEntries(
-      Object.entries(data).filter(([, value]) => value !== undefined)
-    );
-
-    await updateDoc(
-      doc(db, COLLECTION_NAME, id),
-      {
-        ...cleanData,
-        updated_at: serverTimestamp()
+      const patch: Partial<Category> = { ...cleanFields };
+      if (name !== undefined && name.trim() !== category.name) {
+        patch.name = name.trim();
+        patch.previous_names = [...new Set([...(category.previous_names ?? []), category.name])];
       }
-    );
+      if (monthly_limit !== undefined) {
+        if (!Number.isFinite(monthly_limit) || monthly_limit < 0) throw new Error('Limite mensal inválido.');
+        patch.monthly_limit = monthly_limit;
+        if (category.type === 'outcome') {
+          const limits = category.monthly_limits ?? {};
+          if (Object.keys(limits).some(effectiveMonth => effectiveMonth > month) ||
+              periodService.getCurrentPeriodMonth() !== month) {
+            throw new Error('A competência mudou. Atualize a tela e tente novamente.');
+          }
+          patch.monthly_limits = { ...limits, [month]: monthly_limit };
+        }
+      }
+      return patch;
+    });
   },
 
-  // =========================
-  // ATUALIZAR LIMITE MENSAL
-  // =========================
-  updateMonthlyLimit: async (
-    id: string,
-    monthlyLimit: number
-  ) => {
-    await updateDoc(
-      doc(db, COLLECTION_NAME, id),
-      {
-        monthly_limit: monthlyLimit,
-        updated_at: serverTimestamp()
-      }
-    );
+  updateMonthlyLimit: async (userId: string, id: string, monthlyLimit: number) => {
+    await categoryService.update(userId, id, { monthly_limit: monthlyLimit });
   },
 
-  // =========================
-  // DESATIVAR CATEGORIA
-  // =========================
-  deactivate: async (
-    id: string
-  ) => {
-    await updateDoc(
-      doc(db, COLLECTION_NAME, id),
-      {
-        is_active: false,
-        updated_at: serverTimestamp()
-      }
-    );
-  },
-  
-  // =========================
-  // REMOVER CATEGORIA
-  // =========================
-    remove: async (
-    id: string
-  ) => {
-    await deleteDoc(
-      doc(db, COLLECTION_NAME, id)
-    );
-  },
+  deactivate: archiveCategory,
+  remove: archiveCategory
 };

@@ -3,7 +3,10 @@ import type { Transaction } from '../database/transactionService';
 
 import {
   CategoryStatus,
-  financialRules
+  createCategoryResolver,
+  financialRules,
+  getCategoryMonthlyLimit,
+  isActiveCategory
 } from '../constants/financialRules';
 
 import {
@@ -53,18 +56,6 @@ const formatCurrency = (value: number) => {
     style: 'currency',
     currency: 'BRL'
   });
-};
-
-const normalizeText = (value: string) => {
-  return value
-    .trim()
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-};
-
-const categoryAliases: Record<string, string[]> = {
-  outros: ['geral', 'outro', 'outros', 'sem categoria']
 };
 
 const getCurrentMonthPeriod = (
@@ -169,6 +160,9 @@ const isTransactionInsidePeriod = (
   transaction: Transaction,
   period: MonthAnalysisPeriod
 ): boolean => {
+  if (transaction.period_month) {
+    return transaction.period_month === `${period.year}-${String(period.month).padStart(2, '0')}`;
+  }
   const transactionDate = getTransactionDate(transaction);
 
   // Fallback para não esconder lançamentos antigos caso algum esteja sem data.
@@ -180,25 +174,6 @@ const isTransactionInsidePeriod = (
     transactionDate >= period.startDate &&
     transactionDate <= period.endDate
   );
-};
-
-const doesTransactionBelongToCategory = (
-  transactionCategory: string,
-  categoryName: string
-): boolean => {
-  const normalizedTransactionCategory =
-    normalizeText(transactionCategory || '');
-
-  const normalizedCategoryName =
-    normalizeText(categoryName || '');
-
-  if (normalizedTransactionCategory === normalizedCategoryName) {
-    return true;
-  }
-
-  const aliases = categoryAliases[normalizedCategoryName] || [];
-
-  return aliases.includes(normalizedTransactionCategory);
 };
 
 const getCategoryStatus = (
@@ -267,23 +242,27 @@ export const categoryAnalysisService = {
     referenceDate: Date = new Date()
   ): AnalyzedCategory[] => {
     const period = getCurrentMonthPeriod(referenceDate);
+    const periodMonth = `${period.year}-${String(period.month).padStart(2, '0')}`;
+    const resolveCategory = createCategoryResolver(categories);
+    const linkedTransactions = new Map<Category, Transaction[]>();
+    for (const transaction of transactions) {
+      if (transaction.type !== 'outcome') continue;
+      const category = resolveCategory(transaction);
+      if (category) {
+        const linked = linkedTransactions.get(category) ?? [];
+        linked.push(transaction);
+        linkedTransactions.set(category, linked);
+      }
+    }
 
     const activeOutcomeCategories = categories.filter(
       category =>
-        category.is_active &&
+        isActiveCategory(category) &&
         category.type === 'outcome'
     );
 
     return activeOutcomeCategories.map((category) => {
-      const allLinkedTransactions = transactions.filter((transaction) => {
-        return (
-          transaction.type === 'outcome' &&
-          doesTransactionBelongToCategory(
-            transaction.category,
-            category.name
-          )
-        );
-      });
+      const allLinkedTransactions = linkedTransactions.get(category) ?? [];
 
       const monthlyTransactions = allLinkedTransactions.filter((transaction) => {
         return isTransactionInsidePeriod(
@@ -296,7 +275,7 @@ export const categoryAnalysisService = {
         return total + Math.abs(Number(transaction.amount) || 0);
       }, 0);
 
-      const limit = Number(category.monthly_limit) || 0;
+      const limit = getCategoryMonthlyLimit(category, periodMonth, true) ?? 0;
 
       const rawPercentageUsed =
         limit > 0
@@ -332,6 +311,7 @@ export const categoryAnalysisService = {
 
       return {
         ...category,
+        monthly_limit: limit,
         spent,
         remaining,
         percentageUsed,

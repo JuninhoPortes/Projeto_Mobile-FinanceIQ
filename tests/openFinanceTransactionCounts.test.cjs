@@ -21,6 +21,8 @@ function service(overrides = {}) {
   return loadTypeScript('src/database/transactionService.ts', {
     'firebase/firestore': firestore,
     '../../firebaseConfig': { db: {} },
+    './categoryService': { categoryService: { listActive: async () => [] } },
+    '../constants/financialRules': loadTypeScript('src/constants/financialRules.ts'),
     '../services/periodService': { periodService: {
       getPeriodMonthFromDate: date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
     } }
@@ -60,7 +62,7 @@ test('importação conta ausentes e duplicadas preservando deduplicação, consu
     { external_id: 'new', bank_name: 'Banco A', account_id: 'account-a', category: 'Outros' },
     { external_id: 'snake', bank_name: 'Banco B', account_id: 'account-b', category: 'Transporte' }
   ].map(fields => ({
-    user_id: 'user', description: 'Compra', amount: 25.5, type: 'outcome',
+    user_id: 'user', description: 'Compra', amount: 25.5, type: 'outcome', category_id: null,
     ...fields, source: 'open_finance_mock', original_date: '2026-09-15',
     imported_at: 'server timestamp', date: new Date(2026, 8, 15).toISOString(),
     period_month: '2026-09', created_at: 'server timestamp', updated_at: 'server timestamp'
