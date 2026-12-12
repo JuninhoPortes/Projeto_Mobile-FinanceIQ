@@ -14,6 +14,45 @@ export const financialRules = {
   exceededPercentage: 100
 };
 
+const toBudgetCents = (amount: number) => {
+  const cents = amount * 100;
+  const wholeCents = Math.round(cents);
+
+  // Corrige o ruído de ponto flutuante das somas em reais sem descartar frações de centavo.
+  return Math.abs(cents - wholeCents) <= Math.abs(cents) * Number.EPSILON * 4
+    ? wholeCents
+    : cents;
+};
+
+export const getBudgetUsagePercentage = (spent: number, limit: number): number | null =>
+  limit > 0 ? (toBudgetCents(spent) / toBudgetCents(limit)) * 100 : null;
+
+export const getBudgetRemaining = (limit: number, spent: number): number =>
+  (toBudgetCents(limit) - toBudgetCents(spent)) / 100;
+
+export const sumBudgetAmounts = (amounts: number[]): number =>
+  amounts.reduce((total, amount) => total + toBudgetCents(amount), 0) / 100;
+
+export const getCategoryBudgetUsage = (spent: number, limit: number) => {
+  const percentage = getBudgetUsagePercentage(spent, limit);
+  const remaining = getBudgetRemaining(limit, spent);
+  let status: CategoryStatus;
+
+  if (percentage === null) {
+    status = 'sem_limite';
+  } else if (percentage > financialRules.exceededPercentage) {
+    status = 'excedido';
+  } else if (percentage >= financialRules.nearLimitPercentage) {
+    status = 'proximo_limite';
+  } else if (percentage >= financialRules.attentionPercentage) {
+    status = 'atencao';
+  } else {
+    status = 'controlado';
+  }
+
+  return { percentage, remaining, status };
+};
+
 export const categoryStatusLabels: Record<CategoryStatus, string> = {
   controlado: 'Controlado',
   atencao: 'Atenção',

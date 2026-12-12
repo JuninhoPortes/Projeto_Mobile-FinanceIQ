@@ -8,12 +8,52 @@ const { reportAnalysisService } = loadTypeScript('src/services/reportAnalysisSer
 });
 const { categoryAnalysisService } = loadTypeScript('src/services/categoryAnalysisService.ts', {
   '../constants/financialRules': financialRules,
-  './financialEducationService': loadTypeScript('src/services/financialEducationService.ts')
+  './financialEducationService': loadTypeScript('src/services/financialEducationService.ts', {
+    '../constants/financialRules': financialRules
+  })
 }, { Date });
 
 function reportFor(month, transactions, categories, isCurrentMonth = false) {
   const period = periods.periodService.getMonthPeriodFromDate(new Date(2026, month - 1, 1));
   return reportAnalysisService.generateMonthlyReport(transactions, categories, { ...period, isCurrentMonth });
+}
+
+const centCases = [
+  ['igualdade exata', [0.30], 0.30, 0, 'proximo_limite', 'equilibrado'],
+  ['um centavo acima', [0.31], 0.30, -0.01, 'excedido', 'excesso'],
+  ['um centavo abaixo', [0.29], 0.30, 0.01, 'proximo_limite', 'economia'],
+  ['limite zero', [0.30], 0, -0.30, 'sem_limite', 'sem_limite'],
+  ['soma de R$ 0,10 e R$ 0,20', [0.10, 0.20], 0.30, 0, 'proximo_limite', 'equilibrado'],
+  ['mil despesas de R$ 0,10', Array(1000).fill(0.10), 100, 0, 'proximo_limite', 'equilibrado']
+];
+
+for (const [name, amounts, limit, remaining, status, behavior] of centCases) {
+  test(`orçamento individual em centavos: ${name}`, () => {
+    const categories = [category({ id: 'food', monthly_limits: { '2026-01': limit } })];
+    const transactions = amounts.map(amount => expense({ category_id: 'food', amount }));
+    const [analysis] = categoryAnalysisService.analyzeCategories(categories, transactions, new Date(2026, 0, 15));
+    const report = reportFor(1, transactions, categories);
+    const [item] = report.topCategories;
+
+    assert.equal(analysis.status, status);
+    assert.equal(item.status, status);
+    assert.equal(analysis.remaining, remaining);
+    assert.equal(item.remaining, limit > 0 ? remaining : null);
+    assert.equal(report.totalRemainingLimit, remaining);
+    assert.equal(analysis.limitReached, limit > 0 && remaining <= 0);
+    assert.equal(analysis.limitExceeded, limit > 0 && remaining < 0);
+    assert.equal(analysis.hasSavings, limit > 0 && remaining > 0);
+    assert.equal(item.percentageOfLimit, analysis.rawPercentageUsed);
+    assert.equal(analysis.educationInsight.behavior, behavior);
+
+    if (remaining === 0) {
+      assert.equal(item.percentageOfLimit, 100);
+      assert.match(analysis.insight, /atingiu exatamente/);
+      assert.doesNotMatch(report.insightMessage, /ultrapassou/);
+    } else {
+      assert.doesNotMatch(analysis.insight, /atingiu exatamente/);
+    }
+  });
 }
 
 test('limites registrados produzem 90% em janeiro e 70% em fevereiro após a alteração', async () => {

@@ -5,8 +5,11 @@ import type { MonthPeriod } from './periodService';
 import {
   CategoryStatus,
   createCategoryResolver,
-  financialRules,
-  getCategoryMonthlyLimit
+  getBudgetRemaining,
+  getBudgetUsagePercentage,
+  getCategoryBudgetUsage,
+  getCategoryMonthlyLimit,
+  sumBudgetAmounts
 } from '../constants/financialRules';
 
 export interface ReportCategoryItem {
@@ -61,24 +64,11 @@ const monthlyBudgetMessages = {
 
 export type MonthlyBudgetStatus = keyof typeof monthlyBudgetMessages;
 
-const toBudgetCents = (amount: number) => {
-  const cents = amount * 100;
-  const wholeCents = Math.round(cents);
-
-  // Corrige o ruído de ponto flutuante das somas em reais sem descartar frações de centavo.
-  return Math.abs(cents - wholeCents) <= Math.abs(cents) * Number.EPSILON * 4
-    ? wholeCents
-    : cents;
-};
-
 export const getMonthlyBudgetUsage = (
   totalOutcome: number,
   totalPlannedLimit: number
 ) => {
-  const percentage =
-    totalPlannedLimit > 0
-      ? (toBudgetCents(totalOutcome) / toBudgetCents(totalPlannedLimit)) * 100
-      : null;
+  const percentage = getBudgetUsagePercentage(totalOutcome, totalPlannedLimit);
 
   let status: MonthlyBudgetStatus;
 
@@ -103,31 +93,6 @@ export const getMonthlyBudgetUsage = (
       ? 'As despesas atingiram o limite do orçamento mensal.'
       : monthlyBudgetMessages[status]
   };
-};
-
-const getCategoryStatus = (
-  spent: number,
-  limit: number
-): CategoryStatus => {
-  if (limit <= 0) {
-    return 'sem_limite';
-  }
-
-  const percentage = (spent / limit) * 100;
-
-  if (percentage > financialRules.exceededPercentage) {
-    return 'excedido';
-  }
-
-  if (percentage >= financialRules.nearLimitPercentage) {
-    return 'proximo_limite';
-  }
-
-  if (percentage >= financialRules.attentionPercentage) {
-    return 'atencao';
-  }
-
-  return 'controlado';
 };
 
 const groupOutcomeTransactionsByCategory = (
@@ -156,7 +121,7 @@ const groupOutcomeTransactionsByCategory = (
         key,
         {
           ...current,
-          amount: current.amount + amount,
+          amount: sumBudgetAmounts([current.amount, amount]),
           transactionsCount: current.transactionsCount + 1
         }
       );
@@ -184,18 +149,13 @@ const groupOutcomeTransactionsByCategory = (
 
   return Array.from(groupedCategories.values())
     .map((category) => {
-      const limit = category.limit ?? 0;
-      const percentageOfLimit = limit > 0 ? (category.amount / limit) * 100 : 0;
-      const remaining = limit > 0 ? limit - category.amount : null;
+      const usage = getCategoryBudgetUsage(category.amount, category.limit ?? 0);
 
       return {
         ...category,
-        remaining,
-        percentageOfLimit,
-        status: getCategoryStatus(
-          category.amount,
-          limit
-        )
+        remaining: usage.percentage === null ? null : usage.remaining,
+        percentageOfLimit: usage.percentage ?? 0,
+        status: usage.status
       };
     })
     .sort((a, b) => b.amount - a.amount);
@@ -323,17 +283,12 @@ export const reportAnalysisService = {
       transaction => transaction.type === 'outcome'
     );
 
-    const totalIncome = incomeTransactions.reduce(
-      (total, transaction) =>
-        total + Math.abs(Number(transaction.amount) || 0),
-      0
-    );
-
-    const totalOutcome = outcomeTransactions.reduce(
-      (total, transaction) =>
-        total + Math.abs(Number(transaction.amount) || 0),
-      0
-    );
+    const totalIncome = sumBudgetAmounts(incomeTransactions.map(transaction =>
+      Math.abs(Number(transaction.amount) || 0)
+    ));
+    const totalOutcome = sumBudgetAmounts(outcomeTransactions.map(transaction =>
+      Math.abs(Number(transaction.amount) || 0)
+    ));
 
     const balance =
       totalIncome - totalOutcome;
@@ -356,10 +311,9 @@ export const reportAnalysisService = {
         totalOutcome
       );
 
-    const totalPlannedLimit = monthlyLimits.reduce<number>((total, limit) => total + (limit ?? 0), 0);
+    const totalPlannedLimit = sumBudgetAmounts(monthlyLimits.map(limit => limit ?? 0));
 
-    const totalRemainingLimit =
-      totalPlannedLimit - totalOutcome;
+    const totalRemainingLimit = getBudgetRemaining(totalPlannedLimit, totalOutcome);
 
     const totalMovement =
       totalIncome + totalOutcome;

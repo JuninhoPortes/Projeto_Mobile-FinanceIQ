@@ -6,7 +6,9 @@ const { category, expense, financialHistoryRuntime, financialRules } = require('
 const { createCategoryResolver } = financialRules;
 const { categoryAnalysisService } = loadTypeScript('src/services/categoryAnalysisService.ts', {
   '../constants/financialRules': financialRules,
-  './financialEducationService': loadTypeScript('src/services/financialEducationService.ts')
+  './financialEducationService': loadTypeScript('src/services/financialEducationService.ts', {
+    '../constants/financialRules': financialRules
+  })
 }, { Date });
 
 test('arquivamento preserva a despesa e retira sua categoria das opções, inclusive a partir de um formulário desatualizado', async () => {

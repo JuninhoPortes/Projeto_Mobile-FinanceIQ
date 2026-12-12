@@ -31,7 +31,9 @@ const reportAnalysis = loadTypeScript('src/services/reportAnalysisService.ts', {
 });
 const { categoryAnalysisService } = loadTypeScript('src/services/categoryAnalysisService.ts', {
   '../constants/financialRules': financialRules,
-  './financialEducationService': loadTypeScript('src/services/financialEducationService.ts')
+  './financialEducationService': loadTypeScript('src/services/financialEducationService.ts', {
+    '../constants/financialRules': financialRules
+  })
 });
 const { MonthPanoramaCard } = loadTypeScript('src/screens/Dashboard.tsx', {
   react: {
